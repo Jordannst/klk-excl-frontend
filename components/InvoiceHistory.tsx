@@ -286,6 +286,12 @@ export function InvoiceHistory({ selectedId, onSelectInvoice, searchOverride }: 
                             <div className="mt-0.5 font-klk-mono text-[9.5px] uppercase tracking-[.04em] text-klk-ink-3">
                               {invoice.count} trx · Rp {invoice.total.toLocaleString("id-ID")}
                             </div>
+                            <time
+                              dateTime={invoice.createdAt}
+                              className="mt-0.5 block font-klk-mono text-[9.5px] tracking-[.04em] text-klk-ink-3"
+                            >
+                              Dibuat {format(new Date(invoice.createdAt), "dd MMM, HH:mm", { locale: id })}
+                            </time>
                           </div>
                           <button
                             onClick={(e) => handleDeleteClick(invoice.id, e)}
