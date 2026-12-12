@@ -16,6 +16,7 @@ import {
   XCircle,
 } from "lucide-react"
 import { useAuth } from "@/lib/auth"
+import { resetRateLimit } from "@/lib/auth-session"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
@@ -56,6 +57,7 @@ export default function LoginPage() {
   const [confirmPassword, setConfirmPassword] = React.useState("")
   const [showNewPassword, setShowNewPassword] = React.useState(false)
   const [isResetting, setIsResetting] = React.useState(false)
+  const [resetWaitSeconds, setResetWaitSeconds] = React.useState(0)
   const [resetError, setResetError] = React.useState<string | null>(null)
   const [resetSuccess, setResetSuccess] = React.useState(false)
 
@@ -84,6 +86,15 @@ export default function LoginPage() {
     }, Math.max(0, lockedUntil - Date.now()))
     return () => clearTimeout(timer)
   }, [lockedUntil])
+
+  React.useEffect(() => {
+    if (!resetWaitSeconds) return
+    const timer = setTimeout(() => {
+      setResetWaitSeconds(0)
+      setResetError(null)
+    }, resetWaitSeconds * 1000)
+    return () => clearTimeout(timer)
+  }, [resetWaitSeconds])
 
   const clearFieldState = (field: "username" | "password") => {
     setFieldErrors((prev) => (prev[field] ? { ...prev, [field]: undefined } : prev))
@@ -146,7 +157,7 @@ export default function LoginPage() {
 
   const handleResetPassword = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (isResetting || !isFormValid || !secretKey) return
+    if (isResetting || resetWaitSeconds > 0 || !isFormValid || !secretKey) return
 
     setResetError(null)
     setIsResetting(true)
@@ -170,6 +181,10 @@ export default function LoginPage() {
         setShowNewPassword(false)
         setResetError("Kunci pemulihan tidak valid. Periksa kembali kunci Anda.")
         setResetStep("key")
+      } else if (response.status === 429) {
+        const { message, waitSeconds } = resetRateLimit(response.headers.get("Retry-After"))
+        setResetError(message)
+        setResetWaitSeconds(waitSeconds)
       } else {
         setResetError("Password belum berhasil direset. Silakan coba lagi.")
       }
@@ -188,6 +203,7 @@ export default function LoginPage() {
     setNewPassword("")
     setConfirmPassword("")
     setShowNewPassword(false)
+    setResetWaitSeconds(0)
     setResetError(null)
     setResetSuccess(false)
   }
@@ -447,7 +463,7 @@ export default function LoginPage() {
                   </p>
 
                   {resetError && (
-                    <div className="flex items-center gap-2 p-3 rounded-lg bg-red-50 border border-red-200 text-red-700">
+                    <div role="alert" className="flex items-center gap-2 p-3 rounded-lg bg-red-50 border border-red-200 text-red-700">
                       <AlertCircle className="h-4 w-4 flex-shrink-0" />
                       <p className="text-sm">{resetError}</p>
                     </div>
@@ -515,7 +531,7 @@ export default function LoginPage() {
 
                   <Button
                     type="submit"
-                    disabled={isResetting || !isFormValid}
+                    disabled={isResetting || resetWaitSeconds > 0 || !isFormValid}
                     className="w-full bg-emerald-600 hover:bg-emerald-700"
                   >
                     {isResetting ? (

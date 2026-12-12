@@ -1,6 +1,19 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { endSession, fetchSession, hasPendingLogout, loginFailure } from '../lib/auth-session.ts'
+import { endSession, fetchSession, hasPendingLogout, loginFailure, resetRateLimit } from '../lib/auth-session.ts'
+
+test('password reset uses the remaining wait from either limiter without guessing a deadline', () => {
+  for (const [header, duration] of [['900', '15 menit'], ['60', '1 menit'], ['71', '1 menit 11 detik'], ['8', '8 detik']]) {
+    const { message, waitSeconds } = resetRateLimit(header)
+    assert.equal(waitSeconds, Number(header))
+    assert.equal(message, `Permintaan reset password sedang dibatasi. Tunggu ${duration} sebelum mencoba lagi.`)
+  }
+  for (const header of [null, '', '0', '-1', '1.5', 'invalid', '9999999999']) {
+    const { message, waitSeconds } = resetRateLimit(header)
+    assert.equal(waitSeconds, 0)
+    assert.match(message, /Tunggu beberapa menit/)
+  }
+})
 
 test('session checks retry /me once on transient failures and only refresh on 401', async (t) => {
   const me = 'GET /api/auth/me'

@@ -2,6 +2,19 @@ export type LoginResult =
   | { success: true }
   | { success: false; error: string; status: number; attemptsRemaining?: number; lockedUntil?: number }
 
+export function resetRateLimit(retryAfter: string | null) {
+  // Both API limiters send seconds. Ignore invalid delays and values that overflow setTimeout.
+  const seconds = retryAfter && /^\d+$/.test(retryAfter) ? Number(retryAfter) : 0
+  const waitSeconds = seconds * 1000 <= 2_147_483_647 ? seconds : 0
+  const minutes = Math.floor(waitSeconds / 60)
+  const remainder = waitSeconds % 60
+  const duration = [minutes && `${minutes} menit`, remainder && `${remainder} detik`].filter(Boolean).join(" ")
+  return {
+    waitSeconds,
+    message: `Permintaan reset password sedang dibatasi. Tunggu ${duration || "beberapa menit"} sebelum mencoba lagi.`,
+  }
+}
+
 export async function loginFailure(response: Response): Promise<LoginResult> {
   const status = response.status
   const data = await response.json().catch(() => null)
