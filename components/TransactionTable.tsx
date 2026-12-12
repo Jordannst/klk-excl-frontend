@@ -3,10 +3,11 @@
 import * as React from "react"
 import { RefreshCw, Package as PackageIcon, Download, Printer, Pencil, Trash2, Loader2, ChevronLeft, ChevronRight } from "lucide-react"
 import { format } from "date-fns"
-import { id } from "date-fns/locale"
+import { isAxiosError } from "axios"
 import * as XLSX from "xlsx"
 import { toast } from "sonner"
 import { PendingTransactionDeletes } from "@/lib/pending-transaction-deletes"
+import { formatInvoiceRowDate, transactionWorkbook } from "@/lib/invoice-output"
 
 import {
   Table,
@@ -19,6 +20,7 @@ import {
 import { Button } from "@/components/ui/button"
 import { EditTransactionDialog } from "@/components/EditTransactionDialog"
 import { InvoiceDateModeField } from "@/components/InvoiceDateModeField"
+import { MissingTransactionDatesDialog } from "@/components/MissingTransactionDatesDialog"
 import { PrintInvoiceModal } from "@/components/PrintInvoiceModal"
 import { useDeleteTransaksi, useUpdateInvoice, useUpdateTransaksi } from "@/lib/hooks"
 import {
@@ -33,8 +35,11 @@ import type { InvoicePrintSettings, Transaksi, UpdateTransaksiPayload } from "@/
 interface TransactionTableProps {
   data: Transaksi[]
   onRefresh?: () => void
+  isRefreshing?: boolean
+  onInvoiceDeleted?: (id: number) => void
   title?: string
   invoiceId?: number | null
+  invoiceVersion?: string
   dateMode?: InvoiceDateMode
   showKeteranganColumn?: boolean
   printSettings?: InvoicePrintSettings | null
@@ -44,8 +49,11 @@ interface TransactionTableProps {
 export function TransactionTable({
   data,
   onRefresh,
+  isRefreshing = false,
+  onInvoiceDeleted,
   title,
   invoiceId,
+  invoiceVersion,
   dateMode,
   showKeteranganColumn,
   printSettings,
@@ -66,29 +74,22 @@ export function TransactionTable({
   const highlightIndex = highlightNoResi
     ? rows.findIndex((item) => item.noResi === highlightNoResi)
     : -1
-  const [isRefreshing, setIsRefreshing] = React.useState(false)
   const [editingItem, setEditingItem] = React.useState<Transaksi | null>(null)
   const [deleteTarget, setDeleteTarget] = React.useState<Transaksi | null>(null)
   const [isPrintModalOpen, setIsPrintModalOpen] = React.useState(false)
-  const [currentDateMode, setCurrentDateMode] = React.useState<InvoiceDateMode>(() =>
-    normalizeInvoiceDateMode(dateMode)
-  )
-  const [currentShowKeteranganColumn, setCurrentShowKeteranganColumn] = React.useState<boolean>(
-    showKeteranganColumn !== false
-  )
+  const closePrintModal = React.useCallback(() => setIsPrintModalOpen(false), [])
+  const [dateRequest, setDateRequest] = React.useState<{
+    invoiceId: number
+    expectedVersion: string
+    missing: Transaksi[]
+  } | null>(null)
 
   const updateTransaksiMutation = useUpdateTransaksi()
   const updateInvoiceMutation = useUpdateInvoice()
   const deleteTransaksiMutation = useDeleteTransaksi()
 
-  React.useEffect(() => {
-    setCurrentDateMode(normalizeInvoiceDateMode(dateMode))
-  }, [dateMode])
-
-  React.useEffect(() => {
-    setCurrentShowKeteranganColumn(showKeteranganColumn !== false)
-  }, [showKeteranganColumn])
-
+  const currentDateMode = normalizeInvoiceDateMode(dateMode)
+  const currentShowKeteranganColumn = showKeteranganColumn !== false
   const isSelectedInvoiceDetail = invoiceId !== null && invoiceId !== undefined
   const showDateColumn = isDateColumnVisible(currentDateMode)
   const canEditRowDate = isDateInputEnabled(currentDateMode)
@@ -140,59 +141,41 @@ export function TransactionTable({
     return () => clearTimeout(timer)
   }, [highlightNoResi, rows, page])
 
-  const formatNumber = (num: number): string => {
-    return num.toLocaleString("id-ID")
-  }
-
-  const formatVisibleDate = React.useCallback(
-    (tanggal: string | null | undefined, emptyText = "-"): string => {
-      if (!showDateColumn || !canEditRowDate) {
-        return ""
-      }
-
-      return tanggal ? format(new Date(tanggal), "dd MMM yyyy", { locale: id }) : emptyText
-    },
-    [canEditRowDate, showDateColumn]
-  )
-
-  const formatTableDate = (tanggal: string | null | undefined): string => {
-    return formatVisibleDate(tanggal)
-  }
-
-  const formatOutputDate = (tanggal: string | null | undefined): string => {
-    return formatVisibleDate(tanggal)
-  }
-
-  const handleDateModeChange = async (nextMode: InvoiceDateMode) => {
+  const handleDateModeChange = async (nextMode: InvoiceDateMode, transactionDates?: { id: number; tanggal: string }[]) => {
     if (
-      !isSelectedInvoiceDetail ||
-      !invoiceId ||
+      !invoiceId || !invoiceVersion ||
       nextMode === currentDateMode ||
       updateInvoiceMutation.isPending
     ) {
       return
     }
 
-    const previousMode = currentDateMode
-    setCurrentDateMode(nextMode)
+    if (nextMode === "enabled" && !transactionDates) {
+      const missing = data.filter((row) => !row.tanggal)
+      if (missing.length) {
+        setDateRequest({ invoiceId, expectedVersion: invoiceVersion, missing })
+        return
+      }
+    }
 
     try {
       await updateInvoiceMutation.mutateAsync({
         id: invoiceId,
         payload: {
           dateMode: nextMode,
+          expectedVersion: dateRequest?.expectedVersion ?? invoiceVersion,
+          transactionDates,
         },
       })
+      setDateRequest(null)
       toast.success("Mode tanggal invoice berhasil diperbarui")
     } catch (error: unknown) {
-      setCurrentDateMode(previousMode)
-      const errorMessage = error instanceof Error ? error.message : "Gagal memperbarui mode tanggal invoice"
-      if (typeof error === "object" && error !== null && "response" in error) {
-        const axiosError = error as { response?: { data?: { error?: string } } }
-        toast.error(axiosError.response?.data?.error || errorMessage)
-      } else {
-        toast.error(errorMessage)
+      if (isAxiosError(error) && [404, 409].includes(error.response?.status ?? 0)) {
+        setDateRequest(null)
+        toast.error("Invoice sudah berubah atau tidak tersedia. Periksa kembali data terbaru.")
+        return
       }
+      toast.error("Mode tanggal gagal disimpan. Periksa tanggal transaksi lalu coba lagi.")
     }
   }
 
@@ -201,19 +184,16 @@ export function TransactionTable({
       return
     }
 
-    const previousValue = currentShowKeteranganColumn
-    setCurrentShowKeteranganColumn(nextValue)
-
     try {
       await updateInvoiceMutation.mutateAsync({
         id: invoiceId,
         payload: {
           showKeteranganColumn: nextValue,
+          expectedVersion: invoiceVersion,
         },
       })
       toast.success("Visibilitas kolom Ket berhasil diperbarui")
     } catch (error: unknown) {
-      setCurrentShowKeteranganColumn(previousValue)
       const errorMessage = error instanceof Error ? error.message : "Gagal memperbarui visibilitas kolom Ket"
       if (typeof error === "object" && error !== null && "response" in error) {
         const axiosError = error as { response?: { data?: { error?: string } } }
@@ -224,14 +204,11 @@ export function TransactionTable({
     }
   }
 
-  const handleRefresh = () => {
-    if (!onRefresh) return
-    setIsRefreshing(true)
-    onRefresh()
-    setTimeout(() => setIsRefreshing(false), 1000)
-  }
-
   const startEdit = (item: Transaksi) => {
+    if (!item.version) {
+      toast.error("Muat ulang invoice sebelum mengedit transaksi.")
+      return
+    }
     setEditingItem(item)
   }
 
@@ -250,6 +227,11 @@ export function TransactionTable({
       toast.success("Transaksi berhasil diperbarui")
       cancelEdit()
     } catch (error: unknown) {
+      if (isAxiosError(error) && [404, 409].includes(error.response?.status ?? 0)) {
+        cancelEdit()
+        toast.error("Transaksi sudah berubah atau dihapus. Periksa data terbaru sebelum mengedit lagi.")
+        return
+      }
       const errorMessage = error instanceof Error ? error.message : "Gagal memperbarui transaksi"
       if (typeof error === 'object' && error !== null && 'response' in error) {
         const axiosError = error as { response?: { data?: { error?: string } } }
@@ -266,36 +248,7 @@ export function TransactionTable({
       return
     }
 
-    const excelData: Record<string, string | number>[] = rows.map((item) => ({
-      ...(showDateColumn ? { "Hari/Tgl": formatOutputDate(item.tanggal) } : {}),
-      "No Stt": item.noResi,
-      Pengirim: item.pengirim,
-      Penerima: item.penerima,
-      C: item.coly,
-      Kg: item.berat,
-      Min: item.min || "",
-      Tarif: formatNumber(item.tarif || 0),
-      Jumlah: formatNumber(item.total),
-      ...(currentShowKeteranganColumn ? { Ket: item.keterangan || "" } : {}),
-    }))
-
-    const totalRevenue = rows.reduce((sum, item) => sum + item.total, 0)
-    excelData.push({
-      ...(showDateColumn ? { "Hari/Tgl": "" } : {}),
-      "No Stt": "",
-      Pengirim: "",
-      Penerima: "",
-      C: "",
-      Kg: "",
-      Min: "",
-      Tarif: "",
-      Jumlah: formatNumber(totalRevenue),
-      ...(currentShowKeteranganColumn ? { Ket: "" } : {}),
-    })
-
-    const ws = XLSX.utils.json_to_sheet(excelData)
-    const wb = XLSX.utils.book_new()
-    XLSX.utils.book_append_sheet(wb, ws, "Perhitungan Pengiriman Barang")
+    const wb = transactionWorkbook(rows, currentDateMode, currentShowKeteranganColumn)
 
     const filename = `Perhitungan_Pengiriman_Barang_${format(new Date(), "yyyy-MM-dd")}.xlsx`
     XLSX.writeFile(wb, filename)
@@ -313,10 +266,18 @@ export function TransactionTable({
     })
   }
 
-  const commitDelete = (id: number, noResi: string) => {
+  const commitDelete = (id: number, noResi: string, version: string, confirmLast: boolean) => {
     toast.dismiss("delete-transaksi-" + id)
-    void deleteTransaksiMutation.mutateAsync(id)
+    void deleteTransaksiMutation.mutateAsync({ id, confirmLast, expectedVersion: version })
+      .then(({ invoiceId, invoiceDeleted }) => {
+        if (invoiceDeleted && invoiceId !== null) onInvoiceDeleted?.(invoiceId)
+      })
       .catch((error: unknown) => {
+        unhideRow(id)
+        if (isAxiosError(error) && [404, 409].includes(error.response?.status ?? 0)) {
+          toast.error(`STT ${noResi}: Data sudah berubah. Periksa kembali invoice sebelum menghapus.`)
+          return
+        }
         const errorMessage = error instanceof Error ? error.message : "Gagal menghapus transaksi"
         if (typeof error === "object" && error !== null && "response" in error) {
           const axiosError = error as { response?: { data?: { error?: string } } }
@@ -325,7 +286,6 @@ export function TransactionTable({
           toast.error(`STT ${noResi}: ${errorMessage}`)
         }
       })
-      .finally(() => unhideRow(id))
   }
 
   const undoDelete = (id: number, noResi: string) => {
@@ -338,11 +298,16 @@ export function TransactionTable({
   // after the undo window closes.
   const confirmDelete = () => {
     if (!deleteTarget) return
-    const { id: targetId, noResi } = deleteTarget
+    const { id: targetId, noResi, version } = deleteTarget
     setDeleteTarget(null)
+    if (!version) {
+      toast.error("Muat ulang invoice sebelum menghapus transaksi.")
+      return
+    }
 
     setPendingDeleteIds((prev) => new Set(prev).add(targetId))
-    pendingDeletes.schedule(targetId, () => commitDelete(targetId, noResi))
+    const confirmLast = rows.length === 1
+    pendingDeletes.schedule(targetId, () => commitDelete(targetId, noResi, version, confirmLast))
 
     toast("Transaksi dihapus", {
       id: "delete-transaksi-" + targetId,
@@ -375,7 +340,10 @@ export function TransactionTable({
                 <Button
                   variant="outline"
                   size="sm"
-                  onClick={handleRefresh}
+                  onClick={onRefresh}
+                  disabled={isRefreshing}
+                  aria-busy={isRefreshing}
+                  aria-label="Refresh"
                   className="flex-1 sm:flex-none h-[33px] gap-1.5 rounded-lg border border-klk-line-strong bg-white text-[12.5px] font-semibold text-klk-ink-2 shadow-none hover:border-klk-green/40 hover:bg-klk-green-tint hover:text-klk-green transition-colors"
                 >
                   <RefreshCw className={`h-[15px] w-[15px] ${isRefreshing ? "animate-spin" : ""}`} />
@@ -427,7 +395,7 @@ export function TransactionTable({
                 <InvoiceDateModeField
                   value={currentDateMode}
                   onChange={handleDateModeChange}
-                  disabled={updateInvoiceMutation.isPending}
+                  disabled={updateInvoiceMutation.isPending || data.some((row) => pendingDeleteIds.has(row.id))}
                 />
 
                 <div className="flex flex-col gap-3 rounded-lg border border-slate-200 bg-slate-50/80 p-3 sm:flex-row sm:items-center sm:justify-between">
@@ -528,7 +496,7 @@ export function TransactionTable({
                         </TableCell>
                         {showDateColumn && (
                           <TableCell className="px-3 py-2.5 text-[12.5px] tabular-nums text-klk-ink-2">
-                            {formatTableDate(item.tanggal)}
+                            {formatInvoiceRowDate(item.tanggal, currentDateMode)}
                           </TableCell>
                         )}
                         <TableCell className="px-3 py-2.5 font-klk-mono text-[11.5px] text-klk-blue">
@@ -642,9 +610,18 @@ export function TransactionTable({
         )}
       </div>
 
+      {dateRequest && dateRequest.invoiceId === invoiceId && (
+        <MissingTransactionDatesDialog
+          rows={dateRequest.missing}
+          isSaving={updateInvoiceMutation.isPending}
+          onCancel={() => setDateRequest(null)}
+          onConfirm={(dates) => handleDateModeChange("enabled", dates)}
+        />
+      )}
+
       <PrintInvoiceModal
         isOpen={isPrintModalOpen}
-        onClose={() => setIsPrintModalOpen(false)}
+        onClose={closePrintModal}
         data={rows}
         invoiceTitle={title}
         dateMode={currentDateMode}

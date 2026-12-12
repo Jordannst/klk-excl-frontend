@@ -1,7 +1,7 @@
 import React from "react";
-import type { Transaksi, Signature } from "@/lib/types";
-import { format } from "date-fns";
-import { id } from "date-fns/locale";
+import type { InvoiceDateMode, Transaksi, Signature } from "@/lib/types";
+import { formatInvoiceRowDate } from "@/lib/invoice-output";
+import { isDateColumnVisible } from "@/lib/invoice-date-mode";
 
 interface InvoiceDocumentProps {
   data: Transaksi[];
@@ -17,7 +17,9 @@ interface InvoiceDocumentProps {
   selectedSignatureKiri: Signature | null;
   selectedSignatureKanan: Signature | null;
   logoBase64: string;
-  showDateColumn: boolean;
+  dateMode?: InvoiceDateMode;
+  /** Compatibility for callers that only distinguish visible and hidden. */
+  showDateColumn?: boolean;
   currentShowKeteranganColumn: boolean;
   paginated: boolean;
   rowChunks?: Transaksi[][];
@@ -29,7 +31,8 @@ export function InvoiceDocument({
   selectedSignatureKiri,
   selectedSignatureKanan,
   logoBase64,
-  showDateColumn,
+  showDateColumn: visible = true,
+  dateMode = visible ? "enabled" : "hidden-column",
   currentShowKeteranganColumn,
   paginated,
   rowChunks,
@@ -38,12 +41,7 @@ export function InvoiceDocument({
     return num.toLocaleString("id-ID");
   };
 
-  const formatTransactionDate = (tanggal: string | null | undefined) => {
-    if (!showDateColumn) {
-      return "";
-    }
-    return tanggal ? format(new Date(tanggal), "dd MMM yyyy", { locale: id }) : "-";
-  };
+  const showDateColumn = isDateColumnVisible(dateMode);
 
   const biayaHandling = data.reduce((sum, item) => sum + item.total, 0);
   const totalTagihan = biayaHandling + (formData.biayaKirimDoc || 0);
@@ -163,7 +161,7 @@ export function InvoiceDocument({
                       <tr key={item.id || index} style={{ breakInside: "avoid", pageBreakInside: "avoid" }}>
                         <td style={{ border: "1px solid #000", padding: "8px 6px", textAlign: "center", lineHeight: "20px" }}>{rowNumber}</td>
                         {showDateColumn ? (
-                          <td style={{ border: "1px solid #000", padding: "8px 6px", lineHeight: "20px" }}>{formatTransactionDate(item.tanggal)}</td>
+                          <td style={{ border: "1px solid #000", padding: "8px 6px", lineHeight: "20px" }}>{formatInvoiceRowDate(item.tanggal, dateMode)}</td>
                         ) : null}
                         <td style={{ border: "1px solid #000", padding: "8px 6px", lineHeight: "20px" }}>{item.noResi}</td>
                         <td style={{ border: "1px solid #000", padding: "8px 6px", lineHeight: "20px" }}>{item.pengirim}</td>

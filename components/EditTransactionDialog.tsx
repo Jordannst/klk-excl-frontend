@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import type { Transaksi, UpdateTransaksiPayload } from "@/lib/types"
+import { transactionChanges, transactionPreviewTotal } from "@/lib/transaction-changes"
 
 interface EditTransactionDialogProps {
   isOpen: boolean
@@ -203,7 +204,7 @@ export function EditTransactionDialog({
     return () => window.removeEventListener("keydown", handleKeyDown)
   }, [isBusy, isOpen, onClose])
 
-  if (!isOpen || !draft) {
+  if (!isOpen || !draft || !transaction) {
     return null
   }
 
@@ -211,7 +212,7 @@ export function EditTransactionDialog({
   const berat = isBeratValid ? toIntegerValue(draft.berat) : 0
   const min = isMinValid ? toIntegerValue(draft.min) : 0
   const tarif = isTarifValid ? toIntegerValue(draft.tarif) : 0
-  const total = Math.max(berat, min) * tarif
+  const total = transactionPreviewTotal(transaction, { berat, min, tarif })
 
   const updateDraft = <K extends keyof EditTransactionDraft>(
     field: K,
@@ -239,21 +240,25 @@ export function EditTransactionDialog({
       return
     }
 
-    setIsSubmitting(true)
+    const changes = transactionChanges(transaction, {
+      tanggal: canEditDate ? normalizeDateOnlyPayload(draft.tanggal) : undefined,
+      pengirim: draft.pengirim,
+      penerima: draft.penerima,
+      coly,
+      berat,
+      min,
+      tarif,
+      noResi: draft.noResi,
+      keterangan: showKeteranganField ? draft.keterangan : undefined,
+    })
+    if (!changes) {
+      onClose()
+      return
+    }
 
+    setIsSubmitting(true)
     try {
-      await onSave({
-        tanggal: canEditDate ? normalizeDateOnlyPayload(draft.tanggal) : null,
-        pengirim: draft.pengirim.trim(),
-        penerima: draft.penerima.trim(),
-        coly,
-        berat,
-        min,
-        tarif,
-        total,
-        noResi: draft.noResi.trim(),
-        keterangan: draft.keterangan.trim(),
-      })
+      await onSave(changes)
     } finally {
       setIsSubmitting(false)
     }
@@ -300,7 +305,8 @@ export function EditTransactionDialog({
                 <Input
                   id="edit-transaction-tanggal"
                   type="date"
-                  value={toDateInputValue(draft.tanggal)}
+                  value={canEditDate ? toDateInputValue(draft.tanggal) : ""}
+                  required={canEditDate}
                   onChange={(event) => updateDraft("tanggal", event.target.value || null)}
                   disabled={isBusy || !canEditDate}
                 />

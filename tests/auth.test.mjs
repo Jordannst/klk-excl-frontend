@@ -1,0 +1,56 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { endSession, hasPendingLogout, loginFailure } from '../lib/auth-session.ts'
+
+test('only credential failures report attempts and only server locks set a deadline', async () => {
+  const lockedUntil = new Date(Date.now() + 30 * 60_000).toISOString()
+  const response = (status) => Response.json({ attemptsRemaining: 7, lockedUntil }, { status })
+  const denied = await loginFailure(response(401))
+  assert.equal(denied.attemptsRemaining, 7)
+  assert.equal(denied.lockedUntil, undefined)
+  const locked = await loginFailure(response(423))
+  assert.equal(locked.lockedUntil, Date.parse(lockedUntil))
+  assert.equal((await loginFailure(Response.json({}, { status: 423 }))).lockedUntil, undefined)
+  for (const status of [503, 503, 503, 429]) {
+    const unavailable = await loginFailure(response(status))
+    assert.equal(unavailable.success, false)
+    assert.equal(unavailable.attemptsRemaining, undefined)
+    assert.equal(unavailable.lockedUntil, undefined)
+    assert.notEqual(unavailable.error, denied.error)
+  }
+  const unavailable = await loginFailure(new Response('Bad gateway', { status: 502 }))
+  assert.equal(unavailable.status, 502)
+})
+
+test('a failed logout stays pending across attempts until the server confirms success', async (t) => {
+  const stored = new Map()
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: key => stored.get(key),
+      setItem: (key, value) => stored.set(key, value),
+      removeItem: key => stored.delete(key),
+    },
+  })
+  t.after(() => {
+    if (original) Object.defineProperty(globalThis, 'localStorage', original)
+    else delete globalThis.localStorage
+  })
+  const responses = [new Response(null, { status: 503 }), null, new Response(null, { status: 200 })]
+  const request = t.mock.method(globalThis, 'fetch', async (_url, options) => {
+    assert.equal(hasPendingLogout(), true)
+    assert.equal(options.credentials, 'include')
+    assert.equal(options.method, 'POST')
+    const response = responses.shift()
+    if (!response) throw new Error('offline')
+    return response
+  })
+  assert.equal(hasPendingLogout(), false)
+  for (const expected of [false, false, true]) {
+    assert.equal(await endSession('/api/auth/logout'), expected)
+    assert.equal(hasPendingLogout(), !expected)
+  }
+  assert.equal(request.mock.callCount(), 3)
+  assert.equal(stored.size, 0)
+})
