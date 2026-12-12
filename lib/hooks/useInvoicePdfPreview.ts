@@ -25,11 +25,9 @@ interface InvoicePdfPreview {
  * `quickKey` names the part of the payload set by clicks rather than typing.
  */
 export function useInvoicePdfPreview(payload: unknown, enabled: boolean, quickKey = ""): InvoicePdfPreview {
-  // `previous` stays alive so the editor can keep showing it while `current` loads.
-  const [urls, setUrls] = React.useState<{ current: string | null; previous: string | null }>({
-    current: null,
-    previous: null,
-  })
+  // Keep the previous frame alive until the next one has loaded.
+  const urls = React.useRef<string[]>([])
+  const [currentUrl, setCurrentUrl] = React.useState<string | null>(null)
   const [settled, setSettled] = React.useState<{ key: string; ok: boolean } | null>(null)
   const [retryCount, setRetryCount] = React.useState(0)
 
@@ -42,7 +40,7 @@ export function useInvoicePdfPreview(payload: unknown, enabled: boolean, quickKe
   const hasPreviewRef = React.useRef(false)
   React.useEffect(() => {
     payloadRef.current = payload
-    hasPreviewRef.current = urls.current !== null
+    hasPreviewRef.current = currentUrl !== null
   })
 
   const lastQuickKeyRef = React.useRef(quickKey)
@@ -59,10 +57,9 @@ export function useInvoicePdfPreview(payload: unknown, enabled: boolean, quickKe
         const pdf = await downloadInvoicePdf(payloadRef.current, controller.signal)
         if (controller.signal.aborted) return
         const nextUrl = URL.createObjectURL(pdf)
-        setUrls(({ current, previous }) => {
-          if (previous) URL.revokeObjectURL(previous)
-          return { current: nextUrl, previous: current }
-        })
+        urls.current.push(nextUrl)
+        if (urls.current.length > 2) URL.revokeObjectURL(urls.current.shift()!)
+        setCurrentUrl(nextUrl)
         setSettled({ key: requestKey, ok: true })
       } catch {
         if (controller.signal.aborted) return
@@ -76,21 +73,23 @@ export function useInvoicePdfPreview(payload: unknown, enabled: boolean, quickKe
     }
   }, [requestKey, enabled, quickKey])
 
-  // Drop the PDFs when the editor closes so it never shows a stale invoice.
+  // A missing signature disables previews. Closing the editor unmounts it.
   React.useEffect(() => {
-    if (enabled) return
-    setUrls(({ current, previous }) => {
-      if (current) URL.revokeObjectURL(current)
-      if (previous) URL.revokeObjectURL(previous)
-      return { current: null, previous: null }
-    })
-    setSettled(null)
+    if (!enabled) {
+      setCurrentUrl(null)
+      setSettled(null)
+      return
+    }
+    const liveUrls = urls.current
+    return () => {
+      for (const url of liveUrls.splice(0)) URL.revokeObjectURL(url)
+    }
   }, [enabled])
 
   const retry = React.useCallback(() => setRetryCount((count) => count + 1), [])
 
   return {
-    url: enabled ? urls.current : null,
+    url: enabled ? currentUrl : null,
     isLoading: enabled && settled?.key !== requestKey,
     error: enabled && settled?.key === requestKey && !settled.ok,
     retry,

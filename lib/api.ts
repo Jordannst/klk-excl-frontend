@@ -5,10 +5,13 @@ import type {
   TrashInvoiceItem,
   Transaksi,
   CreateInvoicePayload,
+  AppendInvoicePayload,
   UpdateInvoicePayload,
   CreateTransaksiPayload,
   UpdateTransaksiPayload,
   DeleteResponse,
+  DeleteTransaksiRequest,
+  DeleteTransaksiResponse,
 } from './types'
 import { apiBaseUrl } from './api-base'
 
@@ -87,7 +90,12 @@ export const invoiceApi = {
     return data
   },
 
-  // Update invoice title
+  append: async (id: number, payload: AppendInvoicePayload): Promise<Invoice> => {
+    const { data } = await api.post<Invoice>(`/invoice/${id}/append`, payload)
+    return data
+  },
+
+  // Update invoice metadata
   update: async (id: number, payload: UpdateInvoicePayload): Promise<Invoice> => {
     const { data } = await api.put<Invoice>(`/invoice/${id}`, payload)
     return data
@@ -145,9 +153,10 @@ export const transaksiApi = {
   },
 
   // Delete transaction
-  delete: async (id: number): Promise<DeleteResponse> => {
+  delete: async ({ id, expectedVersion, confirmLast }: DeleteTransaksiRequest): Promise<DeleteTransaksiResponse> => {
     // Keep a confirmed delete in flight if the document is dismissed.
-    const { data } = await api.delete<DeleteResponse>(`/transaksi/${id}`, {
+    const { data } = await api.delete<DeleteTransaksiResponse>(`/transaksi/${id}`, {
+      params: { confirmLast, expectedVersion },
       adapter: 'fetch',
       fetchOptions: { keepalive: true },
     })

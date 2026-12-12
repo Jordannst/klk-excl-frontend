@@ -16,6 +16,7 @@ import {
   XCircle,
 } from "lucide-react"
 import { useAuth } from "@/lib/auth"
+import { resetRateLimit } from "@/lib/auth-session"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
@@ -23,9 +24,6 @@ import { apiBaseUrl } from "@/lib/api-base"
 import styles from "./login.module.css"
 
 const API_BASE = apiBaseUrl
-
-const MAX_ATTEMPTS = 3
-const LOCKOUT_MS = 15 * 60 * 1000
 
 type LoginStatus = "idle" | "loading" | "error" | "locked" | "success"
 
@@ -43,7 +41,7 @@ export default function LoginPage() {
   const [password, setPassword] = React.useState("")
   const [showPassword, setShowPassword] = React.useState(false)
   const [status, setStatus] = React.useState<LoginStatus>("idle")
-  const [attempts, setAttempts] = React.useState(0)
+  const [lockedUntil, setLockedUntil] = React.useState<number | null>(null)
   const [capsLock, setCapsLock] = React.useState(false)
   const [fieldErrors, setFieldErrors] = React.useState<{ username?: string; password?: string }>({})
   const [alert, setAlert] = React.useState<LoginAlert | null>(null)
@@ -59,6 +57,7 @@ export default function LoginPage() {
   const [confirmPassword, setConfirmPassword] = React.useState("")
   const [showNewPassword, setShowNewPassword] = React.useState(false)
   const [isResetting, setIsResetting] = React.useState(false)
+  const [resetWaitSeconds, setResetWaitSeconds] = React.useState(0)
   const [resetError, setResetError] = React.useState<string | null>(null)
   const [resetSuccess, setResetSuccess] = React.useState(false)
 
@@ -77,20 +76,30 @@ export default function LoginPage() {
     }
   }, [isAuthenticated, authLoading, router])
 
-  // Client-side lockout timer (advisory only — real enforcement belongs on the server)
+  // Only disable submission until the server's reported deadline.
   React.useEffect(() => {
-    if (status !== "locked") return
+    if (lockedUntil === null) return
     const timer = setTimeout(() => {
       setStatus("idle")
-      setAttempts(0)
+      setLockedUntil(null)
       setAlert(null)
-    }, LOCKOUT_MS)
+    }, Math.max(0, lockedUntil - Date.now()))
     return () => clearTimeout(timer)
-  }, [status])
+  }, [lockedUntil])
+
+  React.useEffect(() => {
+    if (!resetWaitSeconds) return
+    const timer = setTimeout(() => {
+      setResetWaitSeconds(0)
+      setResetError(null)
+    }, resetWaitSeconds * 1000)
+    return () => clearTimeout(timer)
+  }, [resetWaitSeconds])
 
   const clearFieldState = (field: "username" | "password") => {
     setFieldErrors((prev) => (prev[field] ? { ...prev, [field]: undefined } : prev))
-    if (status === "error") {
+    if (status === "error" || (field === "username" && isLocked)) {
+      setLockedUntil(null)
       setStatus("idle")
       setAlert(null)
     }
@@ -120,98 +129,81 @@ export default function LoginPage() {
     if (result.success) {
       setStatus("success")
       setAlert({ tone: "success", title: "Berhasil masuk.", detail: "Mengalihkan ke dashboard invoice…" })
-      setTimeout(() => router.push("/"), 900)
       return
     }
 
-    const failCount = attempts + 1
-    setAttempts(failCount)
-
-    if (failCount >= MAX_ATTEMPTS) {
-      setStatus("locked")
-      setAlert({ tone: "error", title: "Akun dikunci 15 menit.", detail: "Hubungi admin IT." })
-      return
-    }
-
-    setStatus("error")
-    setFieldErrors({ password: "Password tidak cocok" })
+    const until = result.lockedUntil
+    const locked = result.status === 423 && until !== undefined && until > Date.now()
+    setStatus(locked ? "locked" : "error")
+    setLockedUntil(locked ? until : null)
     setAlert({
       tone: "error",
-      title: result.error || "Username atau password salah.",
-      detail: `Sisa ${MAX_ATTEMPTS - failCount} percobaan sebelum akun dikunci 15 menit.`,
+      title: result.error,
+      detail: locked
+        ? `Coba lagi pada ${new Date(until).toLocaleString("id-ID")}.`
+        : result.attemptsRemaining !== undefined
+          ? `Sisa ${result.attemptsRemaining} percobaan sebelum akun dikunci.`
+          : undefined,
     })
-    passwordRef.current?.select()
+    if (result.status === 401) passwordRef.current?.select()
   }
 
-  const handleVerifyKey = async (e: React.FormEvent) => {
+  const handleContinue = (e: React.FormEvent) => {
     e.preventDefault()
+    if (!secretKey) return
     setResetError(null)
-    setIsResetting(true)
-
-    try {
-      // First verify the key is correct with a dummy password (we'll send real one later)
-      const response = await fetch(`${API_BASE}/auth/reset-password`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ secretKey, newPassword: "verify-only-123456" }),
-      })
-
-      const data = await response.json()
-
-      if (response.ok) {
-        // Key is valid, move to password step
-        // But we need to actually let user set their password, so we go to step 2
-        setResetStep("password")
-      } else if (response.status === 403) {
-        setResetError("Secret key tidak valid")
-      } else {
-        setResetError(data.error || "Terjadi kesalahan")
-      }
-    } catch {
-      setResetError("Network error. Please check your connection.")
-    }
-
-    setIsResetting(false)
+    setResetStep("password")
   }
 
   const handleResetPassword = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!isFormValid) return
+    if (isResetting || resetWaitSeconds > 0 || !isFormValid || !secretKey) return
 
     setResetError(null)
     setIsResetting(true)
-
     try {
       const response = await fetch(`${API_BASE}/auth/reset-password`, {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ secretKey, newPassword }),
+        headers: { "Content-Type": "application/json" },
+        signal: AbortSignal.timeout(30_000),
+        body: JSON.stringify({ secretKey, newPassword, confirmed: true }),
       })
-
-      const data = await response.json()
-
       if (response.ok) {
+        setSecretKey("")
+        setNewPassword("")
+        setConfirmPassword("")
+        setPassword("")
+        setStatus("idle")
+        setLockedUntil(null)
+        setAlert(null)
         setResetSuccess(true)
+      } else if (response.status === 403) {
+        setShowNewPassword(false)
+        setResetError("Kunci pemulihan tidak valid. Periksa kembali kunci Anda.")
+        setResetStep("key")
+      } else if (response.status === 429) {
+        const { message, waitSeconds } = resetRateLimit(response.headers.get("Retry-After"))
+        setResetError(message)
+        setResetWaitSeconds(waitSeconds)
       } else {
-        setResetError(data.error || "Reset password gagal")
+        setResetError("Password belum berhasil direset. Silakan coba lagi.")
       }
     } catch {
-      setResetError("Network error. Please check your connection.")
+      setResetError("Hasil reset belum dapat dipastikan. Periksa koneksi lalu coba lagi.")
+    } finally {
+      setIsResetting(false)
     }
-
-    setIsResetting(false)
   }
 
   const closeForgotModal = () => {
+    if (isResetting) return
     setShowForgotModal(false)
     setResetStep("key")
     setSecretKey("")
     setNewPassword("")
     setConfirmPassword("")
+    setShowNewPassword(false)
+    setResetWaitSeconds(0)
     setResetError(null)
     setResetSuccess(false)
   }
@@ -397,6 +389,8 @@ export default function LoginPage() {
               <h2 className="text-lg font-bold text-slate-800">Reset Password</h2>
               <button
                 onClick={closeForgotModal}
+                disabled={isResetting}
+                aria-label="Tutup dialog reset password"
                 className="p-2 rounded-lg hover:bg-slate-100 text-slate-500 hover:text-slate-700"
               >
                 <X className="h-5 w-5" />
@@ -423,9 +417,9 @@ export default function LoginPage() {
                   </Button>
                 </div>
               ) : resetStep === "key" ? (
-                <form onSubmit={handleVerifyKey} className="space-y-4">
+                <form onSubmit={handleContinue} className="space-y-4">
                   <p className="text-sm text-slate-600">
-                    Masukkan secret key untuk melanjutkan reset password.
+                    Masukkan kunci pemulihan. Kunci diperiksa saat Anda menyimpan password baru.
                   </p>
 
                   {resetError && (
@@ -456,17 +450,10 @@ export default function LoginPage() {
 
                   <Button
                     type="submit"
-                    disabled={isResetting || !secretKey}
+                    disabled={!secretKey}
                     className="w-full bg-amber-600 hover:bg-amber-700"
                   >
-                    {isResetting ? (
-                      <>
-                        <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                        Memverifikasi...
-                      </>
-                    ) : (
-                      "Lanjutkan"
-                    )}
+                    Lanjutkan
                   </Button>
                 </form>
               ) : (
@@ -476,7 +463,7 @@ export default function LoginPage() {
                   </p>
 
                   {resetError && (
-                    <div className="flex items-center gap-2 p-3 rounded-lg bg-red-50 border border-red-200 text-red-700">
+                    <div role="alert" className="flex items-center gap-2 p-3 rounded-lg bg-red-50 border border-red-200 text-red-700">
                       <AlertCircle className="h-4 w-4 flex-shrink-0" />
                       <p className="text-sm">{resetError}</p>
                     </div>
@@ -490,6 +477,8 @@ export default function LoginPage() {
                       <Lock className="absolute left-3 top-3 h-5 w-5 text-slate-400" />
                       <Input
                         id="newPassword"
+                        autoComplete="new-password"
+                        disabled={isResetting}
                         type={showNewPassword ? "text" : "password"}
                         placeholder="Minimal 6 karakter"
                         value={newPassword}
@@ -521,6 +510,8 @@ export default function LoginPage() {
                       <Lock className="absolute left-3 top-3 h-5 w-5 text-slate-400" />
                       <Input
                         id="confirmPassword"
+                        autoComplete="new-password"
+                        disabled={isResetting}
                         type={showNewPassword ? "text" : "password"}
                         placeholder="Ulangi password baru"
                         value={confirmPassword}
@@ -540,7 +531,7 @@ export default function LoginPage() {
 
                   <Button
                     type="submit"
-                    disabled={isResetting || !isFormValid}
+                    disabled={isResetting || resetWaitSeconds > 0 || !isFormValid}
                     className="w-full bg-emerald-600 hover:bg-emerald-700"
                   >
                     {isResetting ? (

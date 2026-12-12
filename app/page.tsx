@@ -2,6 +2,7 @@
 
 import * as React from "react"
 import { FileText, Plus, Loader2 } from "lucide-react"
+import { toast } from "sonner"
 import { ExpeditionForm } from "@/components/ExpeditionForm"
 import { TransactionTable } from "@/components/TransactionTable"
 import { InvoiceHistory } from "@/components/InvoiceHistory"
@@ -24,7 +25,13 @@ function DashboardContent() {
   const formRef = React.useRef<HTMLDivElement>(null)
 
   // Fetch selected invoice details
-  const { data: selectedInvoice, isLoading: isLoadingInvoice } = useInvoice(selectedInvoiceId)
+  const {
+    data: selectedInvoice,
+    isLoading: isLoadingInvoice,
+    isFetching: isRefreshingInvoice,
+    isError: invoiceError,
+    refetch: refreshInvoice,
+  } = useInvoice(selectedInvoiceId)
 
   /**
    * Handle successful invoice creation from ExpeditionForm
@@ -57,7 +64,7 @@ function DashboardContent() {
     setSelectedInvoiceId(null)
   }
 
-  const handleSelectInvoice = (id: number) => {
+  const handleSelectInvoice = (id: number | null) => {
     setSelectedInvoiceId(id)
     setIsContinuingInvoice(false)
     setShowForm(false)
@@ -80,9 +87,15 @@ function DashboardContent() {
     }, 100)
   }
 
-  const handleRefresh = () => {
-    // Refetch is handled by React Query automatically on mutations
-    // This is just for manual refresh if needed
+  const handleRefresh = async () => {
+    if (selectedInvoiceId === null) return
+    const result = await refreshInvoice()
+    if (result.isError) toast.error("Gagal memuat ulang invoice. Coba lagi.")
+  }
+
+  const handleInvoiceDeleted = (id: number) => {
+    // The user can switch invoices while a delayed delete is in flight.
+    setSelectedInvoiceId((current) => current === id ? null : current)
   }
 
   return (
@@ -143,8 +156,11 @@ function DashboardContent() {
                 <TransactionTable
                   data={selectedInvoice.transactions}
                   onRefresh={handleRefresh}
+                  isRefreshing={isRefreshingInvoice}
+                  onInvoiceDeleted={handleInvoiceDeleted}
                   title={selectedInvoice.title}
                   invoiceId={selectedInvoice.id}
+                  invoiceVersion={selectedInvoice.version}
                   dateMode={selectedInvoice.dateMode}
                   showKeteranganColumn={selectedInvoice.showKeteranganColumn}
                   printSettings={selectedInvoice.printSettings}
@@ -157,10 +173,17 @@ function DashboardContent() {
             {!showForm && !isLoadingInvoice && !selectedInvoice && (
               <div className="py-16 text-center">
                 <FileText className="h-16 w-16 mx-auto mb-4 text-slate-300" />
-                <h3 className="text-lg font-semibold text-slate-600 mb-2">Pilih Invoice</h3>
+                <h3 className="text-lg font-semibold text-slate-600 mb-2">
+                  {invoiceError ? "Gagal memuat invoice" : selectedInvoiceId ? "Invoice sudah tidak tersedia" : "Pilih Invoice"}
+                </h3>
                 <p className="text-slate-400 mb-4">
                   Pilih invoice dari riwayat di sebelah kiri atau buat invoice baru
                 </p>
+                {invoiceError && (
+                  <Button onClick={handleRefresh} disabled={isRefreshingInvoice} variant="outline" className="mr-2">
+                    Coba lagi
+                  </Button>
+                )}
                 <Button onClick={handleCreateNew} className="bg-blue-600 hover:bg-blue-700">
                   <Plus className="h-4 w-4 mr-2" />
                   Buat Invoice Baru
@@ -170,10 +193,7 @@ function DashboardContent() {
 
             {/* Show empty table when form is visible but no data yet */}
             {showForm && (
-              <TransactionTable 
-                data={[]} 
-                onRefresh={handleRefresh}
-              />
+              <TransactionTable data={[]} />
             )}
           </div>
         </div>

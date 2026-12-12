@@ -7,6 +7,7 @@ export type { InvoiceDateMode } from './invoice-date-mode'
 
 export interface Transaksi {
   id: number
+  version?: string // Display-only rows can omit this. Mutations require the server version.
   tanggal: string | null // ISO date string when present
   pengirim: string
   penerima: string
@@ -23,6 +24,7 @@ export interface Transaksi {
 
 export interface Invoice {
   id: number
+  version: string
   title: string
   createdAt: string
   total: number
@@ -88,6 +90,7 @@ export interface CreateTransaksiPayload {
 }
 
 export interface UpdateTransaksiPayload {
+  expectedVersion: string
   tanggal?: string | null
   pengirim?: string
   penerima?: string
@@ -107,7 +110,13 @@ export interface CreateInvoicePayload {
   transactions: CreateTransaksiPayload[]
 }
 
+export interface AppendInvoicePayload extends CreateInvoicePayload {
+  expectedVersion: string
+}
+
 export interface UpdateInvoicePayload {
+  expectedVersion?: string
+  transactionDates?: { id: number; tanggal: string }[]
   title?: string
   dateMode?: InvoiceDateMode
   showKeteranganColumn?: boolean
@@ -121,6 +130,17 @@ export interface ApiError {
 
 export interface DeleteResponse {
   message: string
+}
+
+export interface DeleteTransaksiRequest {
+  id: number
+  expectedVersion: string
+  confirmLast: boolean
+}
+
+export interface DeleteTransaksiResponse extends DeleteResponse {
+  invoiceId: number | null
+  invoiceDeleted: boolean
 }
 
 // Signature types
