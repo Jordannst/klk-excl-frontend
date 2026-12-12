@@ -4,7 +4,7 @@ import * as React from "react"
 import { useRouter } from "next/navigation"
 import { useQueryClient } from "@tanstack/react-query"
 import { backendOrigin } from "./api-base"
-import { endSession, hasPendingLogout, loginFailure, logoutPendingKey, type LoginResult } from "./auth-session"
+import { endSession, fetchSession, hasPendingLogout, loginFailure, logoutPendingKey, type LoginResult } from "./auth-session"
 
 interface AuthContextType {
   isAuthenticated: boolean
@@ -44,28 +44,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       return false
     }
     const revision = ++authRevision.current
+    const isCurrent = () => revision === authRevision.current && !hasPendingLogout()
     try {
-      let response = await fetch(`${API_BASE}/api/auth/me`, {
-        credentials: "include",
-      })
-      if (response.status === 401 && revision === authRevision.current) {
-        const refreshResponse = await fetch(`${API_BASE}/api/auth/refresh`, {
-          method: "POST",
-          credentials: "include",
-        })
-        if (refreshResponse.ok && revision === authRevision.current) {
-          response = await fetch(`${API_BASE}/api/auth/me`, {
-            credentials: "include",
-          })
-        }
-      }
-      const data = response.ok ? await response.json() : null
-      if (revision !== authRevision.current) return false
+      const response = await fetchSession(API_BASE, isCurrent)
+      const data = response?.ok ? await response.json() : null
+      if (!isCurrent()) return false
       setUser(data?.user ?? null)
       setIsAuthenticated(Boolean(data?.user))
       return Boolean(data?.user)
     } catch {
-      if (revision !== authRevision.current) return false
+      if (!isCurrent()) return false
       setUser(null)
       setIsAuthenticated(false)
       return false

@@ -1,6 +1,41 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { endSession, hasPendingLogout, loginFailure } from '../lib/auth-session.ts'
+import { endSession, fetchSession, hasPendingLogout, loginFailure } from '../lib/auth-session.ts'
+
+test('session checks retry /me once on transient failures and only refresh on 401', async (t) => {
+  const me = 'GET /api/auth/me'
+  const refresh = 'POST /api/auth/refresh'
+  const requests = []
+  const statuses = []
+  const request = t.mock.method(globalThis, 'fetch', async (url, options) => {
+    requests.push(`${options.method ?? 'GET'} ${url}`)
+    const status = statuses.shift()
+    if (!status) throw new TypeError('offline')
+    return new Response(null, { status })
+  })
+  for (const [replies, expected, status] of [
+    [[503, 200], [me, me], 200],
+    [[null, 200], [me, me], 200],
+    [[502, 503], [me, me], 503],
+    [[null, null], [me, me], undefined],
+    [[403], [me], 403],
+    [[401, 200, 200], [me, refresh, me], 200],
+    [[401, 200, 401], [me, refresh, me], 401],
+    [[401, 503], [me, refresh], 401],
+    [[503, 401, 200, 503], [me, me, refresh, me], 503],
+    [[401, 200, 503, 200], [me, refresh, me, me], 200],
+  ]) {
+    statuses.push(...replies)
+    const result = await fetchSession('', () => true)
+    assert.equal(result?.status, status)
+    assert.deepEqual(requests.splice(0), expected)
+  }
+
+  statuses.push(503)
+  await fetchSession('', () => requests.length === 0)
+  assert.deepEqual(requests, [me])
+  for (const call of request.mock.calls) assert.equal(call.arguments[1].credentials, 'include')
+})
 
 test('only credential failures report attempts and only server locks set a deadline', async () => {
   const lockedUntil = new Date(Date.now() + 30 * 60_000).toISOString()

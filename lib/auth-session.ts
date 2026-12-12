@@ -43,6 +43,27 @@ export function hasPendingLogout() {
   }
 }
 
+export async function fetchSession(apiBase: string, isCurrent: () => boolean) {
+  // A check can retry /me once in total, including after a successful refresh.
+  let retried = false
+  let refreshed = false
+  while (isCurrent()) {
+    const response = await fetch(`${apiBase}/api/auth/me`, { credentials: "include" }).catch(() => null)
+    if (!retried && (!response || response.status >= 500)) {
+      retried = true
+      continue
+    }
+    if (response?.status !== 401 || refreshed || !isCurrent()) return response
+    const refresh = await fetch(`${apiBase}/api/auth/refresh`, {
+      method: "POST",
+      credentials: "include",
+    })
+    if (!refresh.ok) return response
+    refreshed = true
+  }
+  return null
+}
+
 export async function endSession(url: string): Promise<boolean> {
   try {
     localStorage.setItem(logoutPendingKey, "1")
