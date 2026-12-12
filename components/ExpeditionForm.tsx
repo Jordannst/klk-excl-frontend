@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from "react"
+import { isAxiosError } from "axios"
 import { useForm } from "react-hook-form"
 import { zodResolver } from "@hookform/resolvers/zod"
 import * as z from "zod"
@@ -24,7 +25,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table"
-import { useCreateInvoice, useCreateTransaksi, useUpdateInvoice } from "@/lib/hooks"
+import { useAppendInvoice, useCreateInvoice } from "@/lib/hooks"
 import {
   getDateCellText,
   isDateColumnVisible,
@@ -53,9 +54,9 @@ const formSchema = z
     stt: z.string().min(3, "Nomor STT wajib diisi"),
     sender: z.string().min(2, "Nama pengirim minimal 2 karakter"),
     receiver: z.string().min(2, "Nama penerima minimal 2 karakter"),
-    coly: z.coerce.number().min(1, "Minimal 1 koli"),
-    kg: z.coerce.number().min(0.1, "Minimal 0.1 kg"),
-    min: z.coerce.number().min(0, "Minimal 0 kg"),
+    coly: z.coerce.number().int("Coly harus bilangan bulat").min(1, "Minimal 1 koli"),
+    kg: z.coerce.number().int("Berat harus bilangan bulat").min(1, "Minimal 1 kg"),
+    min: z.coerce.number().int("Minimum harus bilangan bulat").min(0, "Minimal 0 kg"),
     tarif: z.coerce.number().min(0, "Tarif tidak valid"),
     total: z.coerce.number().min(0, "Total tidak valid"),
     keterangan: z.string().optional(),
@@ -266,6 +267,9 @@ export function ExpeditionForm({
   onSubmitSuccess,
 }: ExpeditionFormProps) {
   const isAppendMode = mode === "append"
+  // The dashboard mounts a new form per invoice. A refetch must never replace a draft's baseline.
+  const [appendBase, setAppendBase] = React.useState(invoice)
+  const invoiceChanged = isAppendMode && invoice?.version !== appendBase?.version
   const [temporaryItems, setTemporaryItems] = React.useState<ExpeditionFormData[]>([])
   const [editingStt, setEditingStt] = React.useState<string | null>(null)
   const [tarifDisplay, setTarifDisplay] = React.useState<string>("")
@@ -275,12 +279,8 @@ export function ExpeditionForm({
   const preservedEditingDateRef = React.useRef<string>("")
 
   const createInvoiceMutation = useCreateInvoice()
-  const updateInvoiceMutation = useUpdateInvoice()
-  const createTransaksiMutation = useCreateTransaksi()
-  const isSubmitting =
-    createInvoiceMutation.isPending ||
-    updateInvoiceMutation.isPending ||
-    createTransaksiMutation.isPending
+  const appendInvoiceMutation = useAppendInvoice()
+  const isSubmitting = createInvoiceMutation.isPending || appendInvoiceMutation.isPending
 
   const {
     register,
@@ -359,28 +359,25 @@ export function ExpeditionForm({
     }
   }, [isAppendMode, reset])
 
-  React.useEffect(() => {
-    if (!isAppendMode || !invoice) return
+  const acceptLatestMetadata = () => {
+    if (!invoice || !appendBase) return
+    setAppendBase(invoice)
+    if (invoice.title !== appendBase.title) setValue("title", invoice.title)
+    if (invoice.dateMode !== appendBase.dateMode || invoice.transactions.some((row) => !row.tanggal)) {
+      setValue("dateMode", invoice.dateMode)
+    }
+    if (invoice.showKeteranganColumn !== appendBase.showKeteranganColumn) {
+      setValue("showKeteranganColumn", invoice.showKeteranganColumn)
+    }
+  }
 
-    const nextDate = isDateInputEnabled(invoice.dateMode) ? createDefaultRowDate() : ""
-    setTemporaryItems([])
-    setDraftPartyDefaults(null)
-    setEditingStt(null)
-    setTarifDisplay("")
-    preservedCreateDateRef.current = nextDate || createDefaultRowDate()
-    preservedEditingDateRef.current = ""
-    reset(createEmptyRowValues(
-      invoice.title,
-      invoice.dateMode,
-      nextDate,
-      null,
-      invoice.showKeteranganColumn
-    ))
-  }, [
-    isAppendMode,
-    invoice,
-    reset,
-  ])
+  const changeDateMode = (value: InvoiceDateMode) => {
+    if (value === "enabled" && invoice?.transactions.some((row) => !row.tanggal)) {
+      toast.error("Lengkapi tanggal transaksi lama di detail invoice sebelum mengaktifkan tanggal.")
+      return
+    }
+    setValue("dateMode", value, { shouldValidate: true })
+  }
 
   React.useEffect(() => {
     if (!isDateEnabled || !currentDate) {
@@ -603,66 +600,8 @@ export function ExpeditionForm({
     focusSttField(setFocus)
   }
 
-  const buildTransactionPayloads = (items: ExpeditionFormData[], invoiceId: number) =>
-    items.map((item) => ({
-      tanggal: currentDateMode === "enabled" ? getStoredRowDate(item.date) || null : null,
-      pengirim: item.sender,
-      penerima: item.receiver,
-      coly: item.coly,
-      berat: item.kg,
-      min: item.min,
-      tarif: item.tarif,
-      total: item.total,
-      noResi: item.stt,
-      keterangan: item.keterangan || undefined,
-      invoiceId,
-    }))
-
-  const handleAppendToInvoice = async () => {
-    if (!invoice) {
-      toast.error("Invoice belum dipilih")
-      return
-    }
-
-    try {
-      const updatedInvoice = await updateInvoiceMutation.mutateAsync({
-        id: invoice.id,
-        payload: {
-          title: titleValue.trim(),
-          dateMode: currentDateMode,
-          showKeteranganColumn: currentShowKeteranganColumn,
-        },
-      })
-
-      const transactionPayloads = buildTransactionPayloads(temporaryItems, invoice.id)
-
-      for (const payload of transactionPayloads) {
-        await createTransaksiMutation.mutateAsync(payload)
-      }
-
-      toast.success("Invoice berhasil dilanjutkan", {
-        description: `${temporaryItems.length} transaksi baru ditambahkan`,
-      })
-
-      setTemporaryItems([])
-      setDraftPartyDefaults(null)
-      reset(createEmptyRowValues(updatedInvoice.title, updatedInvoice.dateMode, createDefaultRowDate(), null, updatedInvoice.showKeteranganColumn))
-      setTarifDisplay("")
-      setEditingStt(null)
-
-      onSubmitSuccess?.(updatedInvoice)
-    } catch (error: unknown) {
-      const errorMessage = error instanceof Error ? error.message : "Gagal melanjutkan invoice"
-      if (typeof error === "object" && error !== null && "response" in error) {
-        const axiosError = error as { response?: { data?: { error?: string } } }
-        toast.error(axiosError.response?.data?.error || errorMessage)
-      } else {
-        toast.error(errorMessage)
-      }
-    }
-  }
-
   const handleSaveReport = async () => {
+    if (isSubmitting || invoiceChanged || (isAppendMode && !appendBase)) return
     const hasFormData = hasPendingRowData(
       {
         stt: sttValue,
@@ -700,13 +639,14 @@ export function ExpeditionForm({
       return
     }
 
-    if (isAppendMode) {
-      await handleAppendToInvoice()
+    const invalidWeight = temporaryItems.find((row) => !Number.isInteger(row.kg) || row.kg < 1)
+    if (invalidWeight) {
+      toast.error(`Berat STT ${invalidWeight.stt} harus bilangan bulat minimal 1 kg.`)
       return
     }
 
     const payload: CreateInvoicePayload = {
-      title: titleValue,
+      title: titleValue.trim(),
       dateMode: currentDateMode,
       showKeteranganColumn: currentShowKeteranganColumn,
       transactions: temporaryItems.map((item) => ({
@@ -724,6 +664,17 @@ export function ExpeditionForm({
     }
 
     try {
+      if (isAppendMode && appendBase) {
+        const result = await appendInvoiceMutation.mutateAsync({
+          id: appendBase.id,
+          payload: { ...payload, expectedVersion: appendBase.version },
+        })
+        toast.success("Invoice berhasil dilanjutkan", {
+          description: `${temporaryItems.length} transaksi baru ditambahkan`,
+        })
+        onSubmitSuccess?.(result)
+        return
+      }
       const result = await createInvoiceMutation.mutateAsync(payload)
 
       toast.success("Laporan berhasil disimpan", {
@@ -744,13 +695,12 @@ export function ExpeditionForm({
         onSubmitSuccess(result)
       }
     } catch (error: unknown) {
-      const errorMessage = error instanceof Error ? error.message : "Gagal menyimpan laporan"
-      if (typeof error === "object" && error !== null && "response" in error) {
-        const axiosError = error as { response?: { data?: { error?: string } } }
-        toast.error(axiosError.response?.data?.error || errorMessage)
-      } else {
-        toast.error(errorMessage)
+      if (isAppendMode && isAxiosError(error) && error.response?.status === 409) {
+        toast.error("Invoice berubah. Periksa data terbaru sebelum menyimpan kembali. Baris draft tetap tersedia.")
+        return
       }
+      const message = isAxiosError(error) ? error.response?.data?.error : undefined
+      toast.error(message || "Penyimpanan belum terkonfirmasi. Periksa invoice sebelum mencoba lagi.")
     }
   }
 
@@ -768,7 +718,28 @@ export function ExpeditionForm({
         </CardDescription>
       </CardHeader>
 
-      <CardContent>
+      <CardContent aria-busy={isSubmitting} inert={isSubmitting}>
+        {isAppendMode && !invoice && (
+          <p role="alert" className="mb-4 rounded-lg bg-amber-50 p-3 text-sm text-amber-900">
+            Invoice sudah tidak tersedia. Baris draft belum disimpan.
+          </p>
+        )}
+        {invoice && invoiceChanged && !isSubmitting && (
+          <div role="alert" className="mb-4 space-y-2 rounded-lg bg-amber-50 p-3 text-sm text-amber-900">
+            <p>
+              Invoice terbaru “{invoice.title}” berisi {invoice.transactions.length} transaksi.
+              Periksa STT sebelum menyimpan lagi. Pengaturan yang berubah akan mengikuti invoice terbaru.
+              Baris draft tetap tersedia.
+            </p>
+            <details>
+              <summary className="cursor-pointer">Lihat STT yang sudah tersimpan</summary>
+              <p className="mt-1 break-words">{invoice.transactions.map((row) => row.noResi).join(", ")}</p>
+            </details>
+            <Button type="button" onClick={acceptLatestMetadata} variant="outline" size="sm">
+              Gunakan versi terbaru
+            </Button>
+          </div>
+        )}
         <form onSubmit={handleSubmit(handleAddRow)} className="space-y-6">
           <div className="space-y-2">
             <Label htmlFor="title" className="text-sm font-semibold text-slate-700">
@@ -788,7 +759,7 @@ export function ExpeditionForm({
           <div className="space-y-4 rounded-lg border border-slate-200 bg-slate-50/70 p-4">
             <InvoiceDateModeField
               value={currentDateMode}
-              onChange={(value) => setValue("dateMode", value, { shouldValidate: true })}
+              onChange={changeDateMode}
             />
 
             <div className="flex flex-col gap-3 rounded-lg border border-slate-200 bg-white p-3 sm:flex-row sm:items-center sm:justify-between">
@@ -929,6 +900,7 @@ export function ExpeditionForm({
                 className="h-12 text-base text-center font-semibold border-klk-line-strong focus:border-klk-green focus:ring-klk-green"
                 {...register("coly")}
               />
+              {errors.coly && <p className="text-xs text-red-500">{errors.coly.message}</p>}
             </div>
             <div className="space-y-2">
               <Label htmlFor="kg" className="text-sm font-semibold text-slate-700">
@@ -937,11 +909,12 @@ export function ExpeditionForm({
               <Input
                 id="kg"
                 type="number"
-                step="0.1"
-                min={0}
+                step="1"
+                min={1}
                 className="h-12 text-base text-center font-semibold border-klk-line-strong focus:border-klk-green focus:ring-klk-green"
                 {...register("kg")}
               />
+              {errors.kg && <p className="text-xs text-red-500">{errors.kg.message}</p>}
             </div>
             <div className="space-y-2">
               <Label htmlFor="min" className="text-sm font-semibold text-slate-700">
@@ -955,6 +928,7 @@ export function ExpeditionForm({
                 className="h-12 text-base text-center font-semibold border-klk-line-strong focus:border-klk-green focus:ring-klk-green"
                 {...register("min")}
               />
+              {errors.min && <p className="text-xs text-red-500">{errors.min.message}</p>}
             </div>
             <div className="space-y-2">
               <Label htmlFor="tarif" className="text-sm font-semibold text-slate-700">
@@ -1136,7 +1110,7 @@ export function ExpeditionForm({
             <Button
               type="button"
               onClick={handleSaveReport}
-              disabled={isSubmitting}
+              disabled={isSubmitting || invoiceChanged || (isAppendMode && !invoice)}
               className="w-full h-14 text-lg font-bold bg-klk-green hover:bg-klk-green-hover text-white shadow-lg disabled:opacity-50"
             >
               {isSubmitting ? (

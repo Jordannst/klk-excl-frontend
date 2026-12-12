@@ -2,17 +2,16 @@
 
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import api, { transaksiApi } from '../api'
-import { invoiceKeys } from './useInvoice'
-import type { CreateTransaksiPayload, UpdateTransaksiPayload } from '../types'
+import {
+  forgetInvoice,
+  invoiceKeys,
+  refreshInvoiceLists,
+  refreshOnConflict,
+  transaksiKeys,
+} from './invoice-cache'
+import type { CreateTransaksiPayload, DeleteTransaksiRequest, Invoice, UpdateTransaksiPayload } from '../types'
 
-// Query keys
-export const transaksiKeys = {
-  all: ['transaksi'] as const,
-  lists: () => [...transaksiKeys.all, 'list'] as const,
-  list: () => [...transaksiKeys.lists()] as const,
-  details: () => [...transaksiKeys.all, 'detail'] as const,
-  detail: (id: number) => [...transaksiKeys.details(), id] as const,
-}
+export { transaksiKeys }
 
 // Get all transactions
 export function useTransaksiList() {
@@ -42,7 +41,7 @@ export function useCreateTransaksi() {
 
       if (data.invoiceId) {
         queryClient.invalidateQueries({ queryKey: invoiceKeys.detail(data.invoiceId) })
-        queryClient.invalidateQueries({ queryKey: invoiceKeys.lists() })
+        refreshInvoiceLists(queryClient)
       }
     },
   })
@@ -62,10 +61,11 @@ export function useUpdateTransaksi() {
       queryClient.invalidateQueries({ queryKey: transaksiKeys.lists() })
       // Also invalidate invoice queries since total may have changed
       if (data.invoiceId) {
-        queryClient.invalidateQueries({ queryKey: invoiceKeys.detail(data.invoiceId) })
-        queryClient.invalidateQueries({ queryKey: invoiceKeys.lists() })
+        refreshInvoiceLists(queryClient)
+        return queryClient.invalidateQueries({ queryKey: invoiceKeys.detail(data.invoiceId) })
       }
     },
+    onError: (error) => refreshOnConflict(queryClient, error),
   })
 }
 
@@ -86,7 +86,7 @@ export interface TransaksiSearchResult {
 export function useSearchTransaksi(q: string) {
   const query = q.trim()
   return useQuery({
-    queryKey: [...transaksiKeys.all, 'search', query] as const,
+    queryKey: [...transaksiKeys.searches(), query] as const,
     queryFn: async () => {
       const response = await api.get<{ results: TransaksiSearchResult[] }>(
         '/transaksi/search',
@@ -103,16 +103,33 @@ export function useDeleteTransaksi() {
   const queryClient = useQueryClient()
 
   return useMutation({
-    mutationFn: (id: number) => transaksiApi.delete(id),
+    mutationFn: (request: DeleteTransaksiRequest) => transaksiApi.delete(request),
     networkMode: 'always',
-    onSuccess: (_data, id) => {
-      // Remove from cache
+    onSuccess: async ({ invoiceId, invoiceDeleted }, { id }) => {
       queryClient.removeQueries({ queryKey: transaksiKeys.detail(id) })
-      return Promise.all([
-        queryClient.invalidateQueries({ queryKey: transaksiKeys.lists() }),
-        queryClient.invalidateQueries({ queryKey: invoiceKeys.all }),
-      ])
+      void queryClient.invalidateQueries({ queryKey: transaksiKeys.lists() })
+      refreshInvoiceLists(queryClient)
+      if (!invoiceId) return
+      if (invoiceDeleted) {
+        await forgetInvoice(queryClient, invoiceId)
+        return
+      }
+      const queryKey = invoiceKeys.detail(invoiceId)
+      await queryClient.cancelQueries({ queryKey })
+      // Do not resurrect a committed delete if the follow-up GET fails.
+      queryClient.setQueryData<Invoice | null>(queryKey, (invoice) => {
+        if (!invoice) return invoice
+        const transactions = invoice.transactions.filter((row) => row.id !== id)
+        return {
+          ...invoice,
+          transactions,
+          count: transactions.length,
+          total: transactions.reduce((sum, row) => sum + row.total, 0),
+        }
+      })
+      await queryClient.invalidateQueries({ queryKey })
     },
+    onError: (error) => refreshOnConflict(queryClient, error),
   })
 }
 

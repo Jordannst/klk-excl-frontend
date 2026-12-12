@@ -1,18 +1,19 @@
 'use client'
 
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
+import { isAxiosError } from 'axios'
 import { invoiceApi } from '../api'
-import type { CreateInvoicePayload, UpdateInvoicePayload } from '../types'
+import type { AppendInvoicePayload, CreateInvoicePayload, UpdateInvoicePayload } from '../types'
+import {
+  cacheInvoice,
+  forgetInvoice,
+  invoiceKeys,
+  refreshInvoiceLists,
+  refreshOnConflict,
+  transaksiKeys,
+} from './invoice-cache'
 
-// Query keys
-export const invoiceKeys = {
-  all: ['invoices'] as const,
-  lists: () => [...invoiceKeys.all, 'list'] as const,
-  list: () => [...invoiceKeys.lists()] as const,
-  details: () => [...invoiceKeys.all, 'detail'] as const,
-  detail: (id: number) => [...invoiceKeys.details(), id] as const,
-  trash: () => [...invoiceKeys.all, 'trash'] as const,
-}
+export { invoiceKeys }
 
 // Get all invoices (paginated with search and date filter)
 export function useInvoices(
@@ -31,9 +32,18 @@ export function useInvoices(
 // Get invoice by ID
 export function useInvoice(id: number | null) {
   return useQuery({
-    queryKey: invoiceKeys.detail(id!),
-    queryFn: () => invoiceApi.getById(id!),
-    enabled: id !== null,
+    queryKey: invoiceKeys.detail(id),
+    queryFn: async () => {
+      if (!id || id < 1) return null
+      try {
+        return await invoiceApi.getById(id)
+      } catch (error) {
+        // A failed refetch normally retains old rows, even when the invoice has gone.
+        if (isAxiosError(error) && error.response?.status === 404) return null
+        throw error
+      }
+    },
+    enabled: id !== null && id > 0,
   })
 }
 
@@ -43,10 +53,24 @@ export function useCreateInvoice() {
 
   return useMutation({
     mutationFn: (payload: CreateInvoicePayload) => invoiceApi.create(payload),
-    onSuccess: () => {
-      // Invalidate and refetch invoices list
-      queryClient.invalidateQueries({ queryKey: invoiceKeys.lists() })
+    onSuccess: (invoice) => {
+      void queryClient.invalidateQueries({ queryKey: transaksiKeys.lists() })
+      return cacheInvoice(queryClient, invoice)
     },
+  })
+}
+
+export function useAppendInvoice() {
+  const queryClient = useQueryClient()
+
+  return useMutation({
+    mutationFn: ({ id, payload }: { id: number; payload: AppendInvoicePayload }) =>
+      invoiceApi.append(id, payload),
+    onSuccess: (invoice) => {
+      void queryClient.invalidateQueries({ queryKey: transaksiKeys.lists() })
+      return cacheInvoice(queryClient, invoice)
+    },
+    onError: (error) => refreshOnConflict(queryClient, error),
   })
 }
 
@@ -57,12 +81,14 @@ export function useUpdateInvoice() {
   return useMutation({
     mutationFn: ({ id, payload }: { id: number; payload: UpdateInvoicePayload }) =>
       invoiceApi.update(id, payload),
-    onSuccess: (data) => {
-      // Update cache for this specific invoice
-      queryClient.setQueryData(invoiceKeys.detail(data.id), data)
-      // Invalidate list to reflect updated title
-      queryClient.invalidateQueries({ queryKey: invoiceKeys.lists() })
+    onSuccess: (invoice, { payload }) => {
+      if (payload.transactionDates?.length) {
+        void queryClient.invalidateQueries({ queryKey: transaksiKeys.lists() })
+        void queryClient.invalidateQueries({ queryKey: transaksiKeys.details() })
+      }
+      return cacheInvoice(queryClient, invoice)
     },
+    onError: (error) => refreshOnConflict(queryClient, error),
   })
 }
 
@@ -72,11 +98,9 @@ export function useDeleteInvoice() {
 
   return useMutation({
     mutationFn: (id: number) => invoiceApi.delete(id),
-    onSuccess: (_data, id) => {
-      // Remove from cache
-      queryClient.removeQueries({ queryKey: invoiceKeys.detail(id) })
-      // Invalidate both list and trash
-      queryClient.invalidateQueries({ queryKey: invoiceKeys.lists() })
+    onSuccess: async (_data, id) => {
+      await forgetInvoice(queryClient, id)
+      refreshInvoiceLists(queryClient)
       queryClient.invalidateQueries({ queryKey: invoiceKeys.trash() })
     },
   })
@@ -100,9 +124,9 @@ export function useRestoreInvoice() {
 
   return useMutation({
     mutationFn: (id: number) => invoiceApi.restore(id),
-    onSuccess: () => {
-      // Invalidate both list and trash
-      queryClient.invalidateQueries({ queryKey: invoiceKeys.lists() })
+    onSuccess: (_data, id) => {
+      refreshInvoiceLists(queryClient)
+      queryClient.invalidateQueries({ queryKey: invoiceKeys.detail(id) })
       queryClient.invalidateQueries({ queryKey: invoiceKeys.trash() })
     },
   })
@@ -114,10 +138,9 @@ export function usePermanentDeleteInvoice() {
 
   return useMutation({
     mutationFn: (id: number) => invoiceApi.permanentDelete(id),
-    onSuccess: (_data, id) => {
-      // Remove from cache
-      queryClient.removeQueries({ queryKey: invoiceKeys.detail(id) })
-      // Invalidate trash
+    onSuccess: async (_data, id) => {
+      await forgetInvoice(queryClient, id)
+      refreshInvoiceLists(queryClient)
       queryClient.invalidateQueries({ queryKey: invoiceKeys.trash() })
     },
   })

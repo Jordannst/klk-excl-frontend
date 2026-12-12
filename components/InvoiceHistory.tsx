@@ -2,8 +2,7 @@
 
 import * as React from "react"
 import { FileText, Loader2, RefreshCw, AlertCircle, ChevronLeft, ChevronRight, Search, X, Trash2 } from "lucide-react"
-import { format, startOfDay, startOfWeek, startOfMonth } from "date-fns"
-import { id } from "date-fns/locale"
+import { invoiceDateRange, invoiceMonth, invoiceTime, type DateFilter } from "@/lib/invoice-history"
 import { toast } from "sonner"
 
 import { Button } from "@/components/ui/button"
@@ -12,14 +11,12 @@ import type { InvoiceListItem } from "@/lib/types"
 
 interface InvoiceHistoryProps {
   selectedId?: number | null
-  onSelectInvoice?: (id: number) => void
+  onSelectInvoice?: (id: number | null) => void
   /** When provided, the internal search input is hidden and this query is used instead. */
   searchOverride?: string
 }
 
 const ITEMS_PER_PAGE = 5
-
-type DateFilter = 'all' | 'today' | 'week' | 'month'
 
 export function InvoiceHistory({ selectedId, onSelectInvoice, searchOverride }: InvoiceHistoryProps) {
   const [currentPage, setCurrentPage] = React.useState(1)
@@ -47,31 +44,7 @@ export function InvoiceHistory({ selectedId, onSelectInvoice, searchOverride }: 
 
   const effectiveSearch = usesExternalSearch ? searchOverride : debouncedSearch
 
-  // Calculate date range based on filter
-  const getDateRange = () => {
-    const now = new Date()
-    switch (dateFilter) {
-      case 'today':
-        return {
-          startDate: format(startOfDay(now), 'yyyy-MM-dd'),
-          endDate: format(now, 'yyyy-MM-dd'),
-        }
-      case 'week':
-        return {
-          startDate: format(startOfWeek(now, { weekStartsOn: 1 }), 'yyyy-MM-dd'),
-          endDate: format(now, 'yyyy-MM-dd'),
-        }
-      case 'month':
-        return {
-          startDate: format(startOfMonth(now), 'yyyy-MM-dd'),
-          endDate: format(now, 'yyyy-MM-dd'),
-        }
-      default:
-        return { startDate: undefined, endDate: undefined }
-    }
-  }
-
-  const { startDate, endDate } = getDateRange()
+  const { startDate, endDate } = invoiceDateRange(dateFilter)
   const { data, isLoading, error, refetch } = useInvoices(
     currentPage,
     ITEMS_PER_PAGE,
@@ -87,7 +60,7 @@ export function InvoiceHistory({ selectedId, onSelectInvoice, searchOverride }: 
   const monthGroups = React.useMemo(() => {
     const groups: { label: string; items: InvoiceListItem[] }[] = []
     for (const invoice of invoices) {
-      const label = format(new Date(invoice.createdAt), "MMMM yyyy", { locale: id }).toUpperCase()
+      const label = invoiceMonth.format(new Date(invoice.createdAt)).toUpperCase()
       const last = groups[groups.length - 1]
       if (last && last.label === label) {
         last.items.push(invoice)
@@ -137,7 +110,7 @@ export function InvoiceHistory({ selectedId, onSelectInvoice, searchOverride }: 
       })
       // Clear selection if deleted invoice was selected
       if (selectedId === deleteConfirmId) {
-        onSelectInvoice?.(0)
+        onSelectInvoice?.(null)
       }
     } catch {
       toast.error("Gagal menghapus invoice")
@@ -290,7 +263,7 @@ export function InvoiceHistory({ selectedId, onSelectInvoice, searchOverride }: 
                               dateTime={invoice.createdAt}
                               className="mt-0.5 block font-klk-mono text-[9.5px] tracking-[.04em] text-klk-ink-3"
                             >
-                              Dibuat {format(new Date(invoice.createdAt), "dd MMM, HH:mm", { locale: id })}
+                              Dibuat {invoiceTime.format(new Date(invoice.createdAt))} WITA
                             </time>
                           </div>
                           <button

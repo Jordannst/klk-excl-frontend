@@ -4,6 +4,7 @@ import * as React from "react"
 import { X, Printer, Loader2, Download, ChevronDown, ExternalLink, RefreshCw } from "lucide-react"
 import { format } from "date-fns"
 import { id } from "date-fns/locale"
+import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
@@ -18,8 +19,9 @@ import {
 import { downloadInvoicePdf } from "@/lib/api"
 import { useUpdateInvoice } from "@/lib/hooks"
 import { useInvoicePdfPreview } from "@/lib/hooks/useInvoicePdfPreview"
+import { createPrintSettingsSaver } from "@/lib/print-settings"
 import type { InvoicePdfColumnWidths } from "@/lib/invoice-pdf-columns"
-import type { InvoiceLetterLayout, InvoicePrintSettings, Transaksi, Signature } from "@/lib/types"
+import type { InvoiceLetterLayout, InvoicePrintSettings, Transaksi } from "@/lib/types"
 import { InvoiceColumnWidthEditor } from "./InvoiceColumnWidthEditor"
 import { InvoiceDocument } from "./InvoiceDocument"
 
@@ -214,29 +216,45 @@ interface PrintFormData {
   penandatanganKanan: string
 }
 
-export function PrintInvoiceModal({ isOpen, onClose, data, invoiceTitle, dateMode, showKeteranganColumn, invoiceId, printSettings, invoiceKey }: PrintInvoiceModalProps) {
-  const [isPrinting, setIsPrinting] = React.useState(false)
-  const [formData, setFormData] = React.useState<PrintFormData>({
-    tanggalSurat: `Manado, ${format(new Date(), "dd MMMM yyyy", { locale: id })}`,
-    nomorInvoice: "",
-    namaPenerima: "",
-    lokasiPenerima: "Jakarta",
-    biayaKirimDoc: 0,
-    penandatanganKiri: "",
-    penandatanganKanan: "",
-  })
-  const [isDownloadingPdf, setIsDownloadingPdf] = React.useState(false)
-  const [biayaKirimDocDisplay, setBiayaKirimDocDisplay] = React.useState("")
-  // Table column widths the user changed (mm); the rest follow the defaults.
-  const [columnWidths, setColumnWidths] = React.useState<InvoicePdfColumnWidths>({})
-  const [letterLayout, setLetterLayout] = React.useState<InvoiceLetterLayout>("standard")
+export function PrintInvoiceModal(props: PrintInvoiceModalProps) {
+  if (!props.isOpen) return null
+  return <PrintInvoiceEditor key={props.invoiceKey} {...props} />
+}
 
-  // Signature selection state
-  const [selectedSignatureKiri, setSelectedSignatureKiri] = React.useState<Signature | null>(null)
-  const [selectedSignatureKanan, setSelectedSignatureKanan] = React.useState<Signature | null>(null)
-  
-  // Fetch available signatures
-  const { data: signatures } = useSignatures()
+function PrintInvoiceEditor({ onClose, data, invoiceTitle, dateMode, showKeteranganColumn, invoiceId, printSettings: saved }: PrintInvoiceModalProps) {
+  const [isPrinting, setIsPrinting] = React.useState(false)
+  const [formData, setFormData] = React.useState<PrintFormData>(() => ({
+    tanggalSurat: saved?.tanggalSurat ?? `Manado, ${format(new Date(), "dd MMMM yyyy", { locale: id })}`,
+    nomorInvoice: saved?.nomorInvoice ?? "",
+    namaPenerima: saved?.namaPenerima ?? "",
+    lokasiPenerima: saved?.lokasiPenerima ?? "Jakarta",
+    biayaKirimDoc: saved?.biayaKirimDoc ?? 0,
+    penandatanganKiri: saved?.penandatanganKiri ?? "",
+    penandatanganKanan: saved?.penandatanganKanan ?? "",
+  }))
+  const [isDownloadingPdf, setIsDownloadingPdf] = React.useState(false)
+  const [biayaKirimDocDisplay, setBiayaKirimDocDisplay] = React.useState(() =>
+    saved?.biayaKirimDoc ? saved.biayaKirimDoc.toLocaleString("id-ID") : ""
+  )
+  // Table column widths the user changed (mm); the rest follow the defaults.
+  const [columnWidths, setColumnWidths] = React.useState<InvoicePdfColumnWidths>(() => {
+    const widths = saved?.columnWidths
+    return widths && typeof widths === "object" && !Array.isArray(widths) ? widths : {}
+  })
+  const [letterLayout, setLetterLayout] = React.useState<InvoiceLetterLayout>(
+    saved?.letterLayout === "tight" ? "tight" : "standard"
+  )
+
+  // A missing image during loading or a failed fetch is not a user choice.
+  const [signatureKiriId, setSignatureKiriId] = React.useState(saved?.signatureKiriId ?? null)
+  const [signatureKananId, setSignatureKananId] = React.useState(saved?.signatureKananId ?? null)
+  const { data: signatures, isFetching, isError, refetch } = useSignatures()
+  const selectedSignatureKiri = signatures?.find((s) => s.id === signatureKiriId) ?? null
+  const selectedSignatureKanan = signatures?.find((s) => s.id === signatureKananId) ?? null
+  const missingLeft = Boolean(signatureKiriId && !selectedSignatureKiri?.imageData)
+  const missingRight = Boolean(signatureKananId && !selectedSignatureKanan?.imageData)
+  const signaturesReady = !missingLeft && !missingRight
+  const unavailableLabel = isFetching ? "Memuat tanda tangan..." : "Tanda tangan belum tersedia"
 
   const currentDateMode = normalizeInvoiceDateMode(dateMode)
   const showDateColumn = isDateColumnVisible(currentDateMode)
@@ -252,7 +270,6 @@ export function PrintInvoiceModal({ isOpen, onClose, data, invoiceTitle, dateMod
 
   // Load logo as base64 on open
   React.useEffect(() => {
-    if (!isOpen) return
     let isMounted = true
     const loadLogo = async () => {
       try {
@@ -276,44 +293,7 @@ export function PrintInvoiceModal({ isOpen, onClose, data, invoiceTitle, dateMod
     return () => {
       isMounted = false
     }
-  }, [isOpen])
-
-  // Seed the form from the invoice's saved print settings every time the
-  // modal opens, so previously entered data comes back automatically.
-  const readPrintSettings = React.useEffectEvent(() => printSettings)
-  const skipNextAutosaveRef = React.useRef(true)
-
-  React.useEffect(() => {
-    if (!isOpen) return
-    const saved = readPrintSettings()
-    skipNextAutosaveRef.current = true
-    setFormData({
-      tanggalSurat: saved?.tanggalSurat || `Manado, ${format(new Date(), "dd MMMM yyyy", { locale: id })}`,
-      nomorInvoice: saved?.nomorInvoice || "",
-      namaPenerima: saved?.namaPenerima || "",
-      lokasiPenerima: saved?.lokasiPenerima || "Jakarta",
-      biayaKirimDoc: saved?.biayaKirimDoc || 0,
-      penandatanganKiri: saved?.penandatanganKiri || "",
-      penandatanganKanan: saved?.penandatanganKanan || "",
-    })
-    setBiayaKirimDocDisplay(saved?.biayaKirimDoc ? saved.biayaKirimDoc.toLocaleString("id-ID") : "")
-    // printSettings is free-form JSON from the database: accept only a plain object.
-    const savedWidths: unknown = saved?.columnWidths
-    setColumnWidths(
-      typeof savedWidths === "object" && savedWidths !== null && !Array.isArray(savedWidths)
-        ? (savedWidths as InvoicePdfColumnWidths)
-        : {}
-    )
-    setLetterLayout(saved?.letterLayout === "tight" ? "tight" : "standard")
-    setSelectedSignatureKiri(
-      saved?.signatureKiriId ? signatures?.find((s) => s.id === saved.signatureKiriId) || null : null
-    )
-    setSelectedSignatureKanan(
-      saved?.signatureKananId ? signatures?.find((s) => s.id === saved.signatureKananId) || null : null
-    )
-    setMeasuredChunks([])
-    setIsPrintingActive(false)
-  }, [isOpen, invoiceKey, signatures])
+  }, [])
 
   // Calculate totals
   const biayaHandling = data.reduce((sum, item) => sum + item.total, 0)
@@ -427,8 +407,48 @@ export function PrintInvoiceModal({ isOpen, onClose, data, invoiceTitle, dateMod
     }
   }
 
+  const { mutateAsync: updateInvoice } = useUpdateInvoice()
+  const hasColumnWidths = Object.keys(columnWidths).length > 0
+  const settings = React.useMemo<InvoicePrintSettings>(() => ({
+    ...formData,
+    signatureKiriId,
+    signatureKananId,
+    ...(hasColumnWidths ? { columnWidths } : {}),
+    ...(letterLayout === "tight" ? { letterLayout } : {}),
+  }), [formData, signatureKiriId, signatureKananId, hasColumnWidths, columnWidths, letterLayout])
+
+  const [saveSettings] = React.useState(() =>
+    createPrintSettingsSaver(settings, async (printSettings) => {
+      if (!invoiceId) return
+      // An offline mutation would stay paused until reconnect, blocking close.
+      if (!navigator.onLine) throw new Error("Tidak ada koneksi.")
+      await updateInvoice({ id: invoiceId, payload: { printSettings } })
+    })
+  )
+  const [closeState, setCloseState] = React.useState<"open" | "saving" | "failed">("open")
+  const busy = isPrinting || isDownloadingPdf || closeState === "saving"
+
+  React.useEffect(() => {
+    if (closeState !== "open") return
+    const timer = setTimeout(() => {
+      void saveSettings(settings).catch(() => toast.error("Pengaturan cetak gagal disimpan."))
+    }, 1200)
+    return () => clearTimeout(timer)
+  }, [saveSettings, settings, closeState])
+
+  // The next editor reads from the invoice cache updated by this mutation.
+  const handleClose = React.useCallback(async () => {
+    setCloseState("saving")
+    try {
+      await saveSettings(settings)
+      onClose()
+    } catch {
+      setCloseState("failed")
+    }
+  }, [saveSettings, settings, onClose])
+
   const handlePrint = async () => {
-    persistSettings()
+    if (!signaturesReady || busy) return
     setIsPrinting(true)
     const measurement = await measureInvoicePdfChunks()
     setMeasuredChunks(measurement.rowChunks)
@@ -502,54 +522,12 @@ export function PrintInvoiceModal({ isOpen, onClose, data, invoiceTitle, dateMod
         setIsPrinting(false)
         setIsPrintingActive(false)
         setMeasuredChunks([])
-        onClose()
+        void handleClose()
       }, 500)
     }
 
     doPrint()
-  }, [isPrintingActive, measuredChunks, invoiceTitle, onClose])
-
-  const updateInvoiceMutation = useUpdateInvoice()
-  const hasColumnWidths = Object.keys(columnWidths).length > 0
-
-  const buildPrintSettings = React.useCallback((): InvoicePrintSettings => ({
-    tanggalSurat: formData.tanggalSurat,
-    nomorInvoice: formData.nomorInvoice,
-    namaPenerima: formData.namaPenerima,
-    lokasiPenerima: formData.lokasiPenerima,
-    biayaKirimDoc: formData.biayaKirimDoc,
-    penandatanganKiri: formData.penandatanganKiri,
-    penandatanganKanan: formData.penandatanganKanan,
-    signatureKiriId: selectedSignatureKiri?.id ?? null,
-    signatureKananId: selectedSignatureKanan?.id ?? null,
-    ...(hasColumnWidths ? { columnWidths } : {}),
-    ...(letterLayout === "tight" ? { letterLayout } : {}),
-  }), [formData, selectedSignatureKiri, selectedSignatureKanan, hasColumnWidths, columnWidths, letterLayout])
-
-  const persistSettings = React.useCallback(() => {
-    if (!invoiceId) return
-    updateInvoiceMutation.mutate({ id: invoiceId, payload: { printSettings: buildPrintSettings() } })
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [invoiceId, buildPrintSettings])
-
-  // Autosave (debounced) whenever the user edits the print form
-  React.useEffect(() => {
-    if (!isOpen || !invoiceId) return
-    if (skipNextAutosaveRef.current) {
-      skipNextAutosaveRef.current = false
-      return
-    }
-    const timer = setTimeout(persistSettings, 1200)
-    return () => clearTimeout(timer)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [formData, selectedSignatureKiri, selectedSignatureKanan, columnWidths, letterLayout])
-
-  const handleClose = () => {
-    if (isOpen && invoiceId && !skipNextAutosaveRef.current) {
-      persistSettings()
-    }
-    onClose()
-  }
+  }, [isPrintingActive, measuredChunks, invoiceTitle, handleClose])
 
   const pdfPayload = React.useMemo(
     () => ({
@@ -581,10 +559,10 @@ export function PrintInvoiceModal({ isOpen, onClose, data, invoiceTitle, dateMod
 
   // The preview is the real PDF from the backend, refreshed as the form changes.
   // Width and layout are set by clicks, so they refresh sooner than typed text.
-  const preview = useInvoicePdfPreview(pdfPayload, isOpen, JSON.stringify([columnWidths, letterLayout]))
+  const preview = useInvoicePdfPreview(pdfPayload, signaturesReady, JSON.stringify([columnWidths, letterLayout]))
 
   const handleDownloadPdf = async () => {
-    persistSettings()
+    if (!signaturesReady || busy) return
     setIsDownloadingPdf(true)
 
     try {
@@ -596,15 +574,13 @@ export function PrintInvoiceModal({ isOpen, onClose, data, invoiceTitle, dateMod
       const pdf = await downloadInvoicePdf(pdfPayload)
 
       saveBlob(pdf, `${sanitizedTitle}.pdf`)
-      onClose()
+      await handleClose()
     } catch (error) {
       console.error("Error downloading PDF:", error)
     } finally {
       setIsDownloadingPdf(false)
     }
   }
-
-  if (!isOpen) return null
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center">
@@ -619,7 +595,7 @@ export function PrintInvoiceModal({ isOpen, onClose, data, invoiceTitle, dateMod
             selectedSignatureKiri={selectedSignatureKiri}
             selectedSignatureKanan={selectedSignatureKanan}
             logoBase64={logoBase64}
-            showDateColumn={showDateColumn}
+            dateMode={currentDateMode}
             currentShowKeteranganColumn={currentShowKeteranganColumn}
             paginated={false}
           />
@@ -632,7 +608,7 @@ export function PrintInvoiceModal({ isOpen, onClose, data, invoiceTitle, dateMod
               selectedSignatureKiri={selectedSignatureKiri}
               selectedSignatureKanan={selectedSignatureKanan}
               logoBase64={logoBase64}
-              showDateColumn={showDateColumn}
+              dateMode={currentDateMode}
               currentShowKeteranganColumn={currentShowKeteranganColumn}
               paginated={true}
               rowChunks={measuredChunks}
@@ -644,7 +620,7 @@ export function PrintInvoiceModal({ isOpen, onClose, data, invoiceTitle, dateMod
       {/* Backdrop */}
       <div 
         className="absolute inset-0 bg-black/50 backdrop-blur-sm"
-        onClick={handleClose}
+        onClick={busy ? undefined : handleClose}
       />
       
       {/* Modal */}
@@ -654,6 +630,7 @@ export function PrintInvoiceModal({ isOpen, onClose, data, invoiceTitle, dateMod
           <h2 className="text-lg font-bold text-slate-800">Editor PDF Invoice</h2>
           <button
             onClick={handleClose}
+            disabled={busy}
             aria-label="Tutup editor"
             className="p-2 rounded-lg hover:bg-slate-100 text-slate-500 hover:text-slate-700"
           >
@@ -665,7 +642,7 @@ export function PrintInvoiceModal({ isOpen, onClose, data, invoiceTitle, dateMod
             Below lg the two stack and the body scrolls as one. */}
         <div className="flex min-h-0 flex-1 flex-col overflow-y-auto lg:flex-row lg:overflow-hidden">
         {/* Settings */}
-        <div className="space-y-5 p-5 lg:w-[380px] lg:shrink-0 lg:overflow-y-auto lg:border-r lg:border-slate-200">
+        <div inert={busy} className="space-y-5 p-5 lg:w-[380px] lg:shrink-0 lg:overflow-y-auto lg:border-r lg:border-slate-200">
           {/* Tanggal & Nomor Invoice */}
           <div className="grid grid-cols-1 gap-4">
             <div className="space-y-2">
@@ -742,6 +719,19 @@ export function PrintInvoiceModal({ isOpen, onClose, data, invoiceTitle, dateMod
           
           {/* Penandatangan */}
           <div className="grid grid-cols-1 gap-4">
+            {(!signaturesReady || isError) && (
+              <div role="status" className="rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-900">
+                {isFetching ? "Memuat tanda tangan..." : (
+                  <>
+                    {isError ? "Daftar tanda tangan gagal dimuat." : "Tanda tangan tersimpan tidak ditemukan."}
+                    {!signaturesReady && " Pilih tanda tangan lain atau pilih Tanpa tanda tangan untuk melanjutkan."}
+                    <button type="button" className="ml-1 font-semibold underline" onClick={() => void refetch()}>
+                      Muat ulang
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
             <div className="space-y-3">
               <div className="space-y-2">
                 <Label className="text-sm font-semibold text-slate-700">Penandatangan (PT. KLK Mdc)</Label>
@@ -758,14 +748,13 @@ export function PrintInvoiceModal({ isOpen, onClose, data, invoiceTitle, dateMod
                 <Label className="text-xs text-slate-500">Tanda Tangan (opsional)</Label>
                 <div className="relative">
                   <select
-                    value={selectedSignatureKiri?.id || ""}
-                    onChange={(e) => {
-                      const sig = signatures?.find(s => s.id === e.target.value) || null
-                      setSelectedSignatureKiri(sig)
-                    }}
+                    value={signatureKiriId ?? ""}
+                    aria-label="Tanda tangan PT. KLK Mdc"
+                    onChange={(e) => setSignatureKiriId(e.target.value || null)}
                     className="w-full h-9 px-3 pr-8 text-sm border border-slate-200 rounded-lg bg-white appearance-none cursor-pointer hover:border-slate-300 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent"
                   >
                     <option value="">Tanpa tanda tangan</option>
+                    {missingLeft && <option disabled value={signatureKiriId!}>{unavailableLabel}</option>}
                     {signatures?.map((sig) => (
                       <option key={sig.id} value={sig.id}>{sig.label}</option>
                     ))}
@@ -796,14 +785,13 @@ export function PrintInvoiceModal({ isOpen, onClose, data, invoiceTitle, dateMod
                 <Label className="text-xs text-slate-500">Tanda Tangan (opsional)</Label>
                 <div className="relative">
                   <select
-                    value={selectedSignatureKanan?.id || ""}
-                    onChange={(e) => {
-                      const sig = signatures?.find(s => s.id === e.target.value) || null
-                      setSelectedSignatureKanan(sig)
-                    }}
+                    value={signatureKananId ?? ""}
+                    aria-label="Tanda tangan diketahui oleh"
+                    onChange={(e) => setSignatureKananId(e.target.value || null)}
                     className="w-full h-9 px-3 pr-8 text-sm border border-slate-200 rounded-lg bg-white appearance-none cursor-pointer hover:border-slate-300 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent"
                   >
                     <option value="">Tanpa tanda tangan</option>
+                    {missingRight && <option disabled value={signatureKananId!}>{unavailableLabel}</option>}
                     {signatures?.map((sig) => (
                       <option key={sig.id} value={sig.id}>{sig.label}</option>
                     ))}
@@ -904,7 +892,9 @@ export function PrintInvoiceModal({ isOpen, onClose, data, invoiceTitle, dateMod
             <PdfPreviewFrames url={preview.url} />
           ) : (
             <div className="flex min-h-0 flex-1 items-center justify-center p-6 text-center text-sm text-klk-ink-3">
-              {preview.error
+              {!signaturesReady
+                ? "Preview menunggu tanda tangan yang dipilih."
+                : preview.error
                 ? "Preview belum bisa dibuat. Periksa koneksi lalu coba lagi."
                 : "Preview PDF akan muncul di sini."}
             </div>
@@ -913,18 +903,27 @@ export function PrintInvoiceModal({ isOpen, onClose, data, invoiceTitle, dateMod
         </div>
 
         {/* Footer */}
+        {closeState === "failed" && (
+          <div role="alert" className="flex flex-wrap items-center justify-between gap-2 bg-amber-50 px-5 py-3 text-sm text-amber-900">
+            Pengaturan cetak gagal disimpan.
+            <button type="button" className="font-semibold underline" onClick={onClose} disabled={busy}>
+              Tutup tanpa menyimpan
+            </button>
+          </div>
+        )}
         <div className="flex shrink-0 flex-col-reverse justify-end gap-3 border-t border-slate-200 bg-slate-50 p-4 sm:flex-row">
           <Button
             variant="outline"
             onClick={handleClose}
+            disabled={busy}
             className="w-full sm:w-auto px-6"
           >
-            Batal
+            {closeState === "saving" ? "Menyimpan..." : closeState === "failed" ? "Simpan ulang" : "Batal"}
           </Button>
           <Button
             variant="outline"
             onClick={handlePrint}
-            disabled={isPrinting || !formData.nomorInvoice || !formData.namaPenerima}
+            disabled={!signaturesReady || busy || !formData.nomorInvoice || !formData.namaPenerima}
             className="w-full sm:w-auto px-6"
           >
             {isPrinting ? (
@@ -941,7 +940,7 @@ export function PrintInvoiceModal({ isOpen, onClose, data, invoiceTitle, dateMod
           </Button>
           <Button
             onClick={handleDownloadPdf}
-            disabled={isDownloadingPdf || !formData.nomorInvoice || !formData.namaPenerima}
+            disabled={!signaturesReady || busy || !formData.nomorInvoice || !formData.namaPenerima}
             className="w-full sm:w-auto px-6 bg-klk-green hover:bg-klk-green-hover text-white"
           >
             {isDownloadingPdf ? (
