@@ -18,6 +18,12 @@ const INK_COLORS: Record<InkColor, string> = {
   blue: '#1e40af',
 }
 
+// The Windows crosshair has no colour of its own, it only inverts the pixels
+// below it, and some displays do not draw that. This one is black on white.
+const PEN_CURSOR = `url("data:image/svg+xml,${encodeURIComponent(
+  '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><path d="M16 4v24M4 16h24" stroke="#fff" stroke-width="4"/><path d="M16 5v22M5 16h22" stroke="#000" stroke-width="2"/></svg>'
+)}") 16 16, crosshair`
+
 export function SignaturePad({ onSave, onCancel, isLoading = false }: SignaturePadProps) {
   const sigCanvas = useRef<SignatureCanvas>(null)
   const [isEmpty, setIsEmpty] = useState(true)
@@ -57,8 +63,8 @@ export function SignaturePad({ onSave, onCancel, isLoading = false }: SignatureP
             ref={sigCanvas}
             penColor={INK_COLORS[inkColor]}
             canvasProps={{
-              className: 'w-full h-48 cursor-crosshair',
-              style: { touchAction: 'none' },
+              className: 'w-full h-48 sm:h-80',
+              style: { touchAction: 'none', cursor: PEN_CURSOR },
             }}
             onBegin={handleBegin}
             backgroundColor="rgba(0,0,0,0)" // Transparent background
@@ -73,11 +79,10 @@ export function SignaturePad({ onSave, onCancel, isLoading = false }: SignatureP
         )}
 
         {/* Ink color indicator */}
-        <div className="absolute top-2 right-2">
+        <div className="absolute top-2 right-2 pointer-events-none">
           <div
             className="w-4 h-4 rounded-full border-2 border-white shadow-md"
             style={{ backgroundColor: INK_COLORS[inkColor] }}
-            title={`Warna: ${inkColor === 'black' ? 'Hitam' : 'Biru'}`}
           />
         </div>
       </div>
